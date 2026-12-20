@@ -1,5 +1,6 @@
 #include "chess/board.hpp"
 #include "chess/defaults.hpp"
+#include "chess/exchange.hpp"
 #include "chess/move_ordering.hpp"
 #include "chess/moves.hpp"
 
@@ -96,4 +97,47 @@ TEST(MoveOrderingSort, BoostsCounterMovePriority) {
   const uint32_t counter = moves[1];
   chess::sort_moves(board, moves, move_count, 0, nullptr, nullptr, 0, counter);
   EXPECT_EQ(moves[0], counter);
+}
+
+TEST(RankedMoves, PreservesEagerOrderWhenHistoryChangesAfterFirstMove) {
+  auto board = chess::initial_board(chess::kStartFEN);
+  uint16_t count = 0;
+  const auto moves =
+      chess::generate_legal_moves(board, board.side_to_move, count);
+  ASSERT_GT(count, 3);
+
+  chess::HistoryTable::Matrix history{};
+  const auto preferred_move = moves[count - 2U];
+  history[chess::move_from(preferred_move)][chess::move_to(preferred_move)] = 500;
+  const auto tt_move = moves[count - 1U];
+  auto eager = moves;
+  chess::sort_moves(board, eager, count, tt_move, nullptr, &history);
+  chess::RankedMoves ranked(board, moves, count, tt_move, nullptr, &history);
+  EXPECT_EQ(ranked[0], tt_move);
+
+  history[chess::move_from(moves[0])][chess::move_to(moves[0])] = 1000;
+  EXPECT_EQ(ranked[1], preferred_move);
+  for (uint16_t i = 2; i < count; ++i) {
+    EXPECT_EQ(ranked[i], moves[i - 2U]);
+    EXPECT_EQ(ranked[i], eager[i]);
+  }
+  EXPECT_EQ(ranked[0], tt_move);
+}
+
+TEST(RankedMoves, SeeMatchesForRankedAndTranspositionCaptures) {
+  const auto board =
+      chess::initial_board("6k1/1p6/p7/1B1p4/4P3/8/8/4K3 w - - 0 1");
+  uint16_t count = 0;
+  const auto moves = chess::generate_all_moves(
+      board, board.side_to_move, count, chess::MoveGenType::CapturesOnly);
+  ASSERT_EQ(count, 2);
+
+  chess::RankedMoves ranked(board, moves, count, moves[1]);
+  EXPECT_EQ(ranked[0], moves[1]);
+  EXPECT_EQ(ranked[1], moves[0]);
+  for (uint16_t i = 0; i < count; ++i) {
+    const auto move = chess::decode_move(ranked[i]);
+    EXPECT_EQ(ranked.capture_see(board, i),
+              chess::static_exchange_eval(board, move));
+  }
 }

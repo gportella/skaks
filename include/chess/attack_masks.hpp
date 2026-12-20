@@ -174,11 +174,11 @@ uint64_t get_smallest_attacker_from_mask(const Board& board, uint64_t attackers,
                                          SideToMove stm);
 
 PawnMasks gen_pawn_masks(const Board& board, SideToMove stm);
-Bitboard knight_attack_bm(Board board, u_int8_t sq, SideToMove sidetm);
-Bitboard bishop_attack_bm(Board board, u_int8_t sq, SideToMove sidetm);
-Bitboard rook_attack_bm(Board board, u_int8_t sq, SideToMove sidetm);
-Bitboard queen_attack_bm(Board board, u_int8_t sq, SideToMove sidetm);
-Bitboard king_attack_bm(Board board, u_int8_t sq, SideToMove sidetm);
+Bitboard knight_attack_bm(const Board& board, u_int8_t sq, SideToMove sidetm);
+Bitboard bishop_attack_bm(const Board& board, u_int8_t sq, SideToMove sidetm);
+Bitboard rook_attack_bm(const Board& board, u_int8_t sq, SideToMove sidetm);
+Bitboard queen_attack_bm(const Board& board, u_int8_t sq, SideToMove sidetm);
+Bitboard king_attack_bm(const Board& board, u_int8_t sq, SideToMove sidetm);
 
 void emit_white_pawn_moves(const Board& board, const PawnMasks& masks,
                            std::array<uint32_t, kMaxMovementCount>& out,

@@ -13,7 +13,7 @@ add_library(chess_engine_core STATIC
   move_picker.cpp
   nnue_sf.cpp
   moves.cpp
-    move_ordering.cpp
+  move_ordering.cpp
   pins.cpp
   perf.cpp
   polyglot.cpp
@@ -77,6 +77,20 @@ target_compile_definitions(sf_nnue_probe PRIVATE
   EvalFileDefaultNameBig="${SKAKS_ROOT}/sf_nnue/nn-b1a57edbea57.nnue"
   EvalFileDefaultNameSmall="${SKAKS_ROOT}/sf_nnue/nn-baff1ede1f90.nnue"
 )
+
+if(CHESS_ENABLE_NNUE_NEON)
+  include(CheckCXXSourceCompiles)
+  check_cxx_source_compiles([=[
+    #if !defined(__aarch64__) || !defined(__ARM_NEON)
+    #error This target does not support AArch64 NEON
+    #endif
+    #include <arm_neon.h>
+    int main() { return vaddvq_s32(vdupq_n_s32(0)); }
+  ]=] CHESS_TARGET_HAS_AARCH64_NEON)
+  if(CHESS_TARGET_HAS_AARCH64_NEON)
+    target_compile_definitions(sf_nnue_probe PRIVATE USE_NEON=8)
+  endif()
+endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set_target_properties(chess_engine_core PROPERTIES POSITION_INDEPENDENT_CODE ON)

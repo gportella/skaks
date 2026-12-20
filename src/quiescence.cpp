@@ -1,6 +1,5 @@
 #include "chess/quiescence.hpp"
 
-#include "chess/exchange.hpp"
 #include "chess/moves.hpp"
 #include "chess/piece_values.hpp"
 #include "chess/score.hpp"
@@ -62,14 +61,18 @@ uint16_t collect_quiet_checks(Board& board, SideToMove stm,
   return kept;
 }
 
-} // namespace
-
-// The quiescence search function:
-// extends search in "noisy" positions to avoid horizon effect
-int quiescence(Board& board, int alpha, int beta, SideToMove stm,
-               const EvaluatorFn& evaluator, NnueAdapter* nnue_adapter,
-               std::uint64_t& nodes, TranspositionTable* tt, int ply,
-               int* max_ply) {
+// Extend the search in noisy positions to avoid the horizon effect.
+std::optional<int> quiescence_impl(
+    Board& board, int alpha, int beta, SideToMove stm,
+    const EvaluatorFn& evaluator, NnueAdapter* nnue_adapter,
+    std::uint64_t& nodes, TranspositionTable* tt, int ply, int entry_ply,
+    int* max_ply, const QuiescenceBudget& budget) {
+  constexpr std::uint64_t kStopCheckMask = 63;
+  if ((budget.node_limit > 0 && nodes >= budget.node_limit) ||
+      ((nodes & kStopCheckMask) == 0 && budget.stop_requested &&
+       budget.stop_requested(budget.context, nodes))) {
+    return std::nullopt;
+  }
   ++nodes;
 
   if (max_ply && ply > *max_ply) {
@@ -82,7 +85,9 @@ int quiescence(Board& board, int alpha, int beta, SideToMove stm,
 
   const auto& sparams = search_params();
 
-  if (ply >= sparams.quiescence_max_ply) {
+  // The tactical extension has its own ply budget. Keep the absolute ply
+  // for mate scores, transposition table entries, and selective depth.
+  if (ply - entry_ply >= sparams.quiescence_max_ply) {
     return evaluator(static_cast<const Board&>(board), nnue_adapter);
   }
 
@@ -199,13 +204,13 @@ int quiescence(Board& board, int alpha, int beta, SideToMove stm,
   if (in_check) {
     moves = generate_legal_moves(board, stm, move_count);
   } else {
-    moves = generate_all_moves(board, stm, move_count);
+    moves =
+        generate_all_moves(board, stm, move_count, MoveGenType::CapturesOnly);
     uint16_t write_idx = 0;
     // filter only captures and promotions (pseudo-legal)
     for (uint16_t i = 0; i < move_count; ++i) {
-      const Move m = decode_move(moves[i]);
-      const bool is_capture = m.captured_pc != OccupancyType::empty;
-      const bool is_promo = m.promo_pc != OccupancyType::empty;
+      const bool is_capture = move_captured(moves[i]) != 0;
+      const bool is_promo = move_promo(moves[i]) != 0;
       if (is_capture || is_promo) {
         moves[write_idx++] = moves[i];
       }
@@ -214,7 +219,7 @@ int quiescence(Board& board, int alpha, int beta, SideToMove stm,
   }
 
   // Order captures/promotions for better cutoffs
-  sort_moves(board, moves, move_count, tt_move_code);
+  RankedMoves ranked_moves(board, moves, move_count, tt_move_code);
 
   // Hard cap noisy moves per node when not in check to avoid explosion
   if (!in_check && move_count > sparams.quiescence_max_noisy_moves) {
@@ -224,7 +229,8 @@ int quiescence(Board& board, int alpha, int beta, SideToMove stm,
   // If no moves, return mate/draw/stand-pat depending on check
   if (move_count == 0) {
     if (in_check) {
-      const int mate = (stm == SideToMove::White) ? -MATE_VALUE : MATE_VALUE;
+      const int mate = normalize_mate_score(
+          stm == SideToMove::White ? -MATE_VALUE : MATE_VALUE, ply);
       if (tt)
         tt->store(board.position_key, 0, mate, TranspositionFlag::Exact, Move{},
                   ply);
@@ -249,7 +255,7 @@ int quiescence(Board& board, int alpha, int beta, SideToMove stm,
                     TranspositionFlag::LowerBound, current_move, ply);
         return true;
       }
-      if (!has_best || score_value > best_score) {
+      if (score_value > best_score || (in_check && !has_best)) {
         best_score = score_value;
         best_move = current_move;
         has_best = true;
@@ -264,7 +270,7 @@ int quiescence(Board& board, int alpha, int beta, SideToMove stm,
                     TranspositionFlag::UpperBound, current_move, ply);
         return true;
       }
-      if (!has_best || score_value < best_score) {
+      if (score_value < best_score || (in_check && !has_best)) {
         best_score = score_value;
         best_move = current_move;
         has_best = true;
@@ -277,10 +283,10 @@ int quiescence(Board& board, int alpha, int beta, SideToMove stm,
   };
 
   for (uint16_t i = 0; i < move_count; ++i) {
-    Move move = decode_move(moves[i]);
+    Move move = decode_move(ranked_moves[i]);
 
     if (!in_check && move.captured_pc != OccupancyType::empty) {
-      const int see = static_exchange_eval(board, move);
+      const int see = ranked_moves.capture_see(board, i);
       if (see < 0) {
         continue;
       }
@@ -349,13 +355,14 @@ int quiescence(Board& board, int alpha, int beta, SideToMove stm,
       continue;
     }
 
-    const int score = quiescence(board, alpha, beta, flip_side(stm), evaluator,
-                                 nnue_adapter, nodes, tt, ply + 1, max_ply);
+    const auto score = quiescence_impl(board, alpha, beta, flip_side(stm),
+                                       evaluator, nnue_adapter, nodes, tt,
+                                       ply + 1, entry_ply, max_ply, budget);
     undo_move(board, undo);
     if (nnue_adapter) {
       nnue_adapter->pop_move();
     }
-    if (process_score(move, score)) {
+    if (!score || process_score(move, *score)) {
       return score;
     }
   }
@@ -376,14 +383,15 @@ int quiescence(Board& board, int alpha, int beta, SideToMove stm,
         if (nnue_adapter) {
           nnue_adapter->push_move(move);
         }
-        const int score =
-            quiescence(board, alpha, beta, flip_side(stm), evaluator,
-                       nnue_adapter, nodes, tt, ply + 1, max_ply);
+        const auto score =
+            quiescence_impl(board, alpha, beta, flip_side(stm), evaluator,
+                            nnue_adapter, nodes, tt, ply + 1, entry_ply,
+                            max_ply, budget);
         undo_move(board, undo);
         if (nnue_adapter) {
           nnue_adapter->pop_move();
         }
-        if (process_score(move, score)) {
+        if (!score || process_score(move, *score)) {
           return score;
         }
       }
@@ -405,6 +413,25 @@ int quiescence(Board& board, int alpha, int beta, SideToMove stm,
   }
 
   return best_score;
+}
+
+} // namespace
+
+std::optional<int> quiescence(
+    Board& board, int alpha, int beta, SideToMove stm,
+    const EvaluatorFn& evaluator, NnueAdapter* nnue_adapter,
+    std::uint64_t& nodes, const QuiescenceBudget& budget,
+    TranspositionTable* tt, int ply, int* max_ply) {
+  return quiescence_impl(board, alpha, beta, stm, evaluator, nnue_adapter, nodes,
+                         tt, ply, ply, max_ply, budget);
+}
+
+int quiescence(Board& board, int alpha, int beta, SideToMove stm,
+               const EvaluatorFn& evaluator, NnueAdapter* nnue_adapter,
+               std::uint64_t& nodes, TranspositionTable* tt, int ply,
+               int* max_ply) {
+  return *quiescence_impl(board, alpha, beta, stm, evaluator, nnue_adapter,
+                          nodes, tt, ply, ply, max_ply, {});
 }
 
 } // namespace chess

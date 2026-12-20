@@ -80,6 +80,48 @@ TEST(StaticExchangeEval, ReturnsNegativeWhenCaptureIsLosing) {
   EXPECT_LT(value, 0);
 }
 
+TEST(StaticExchangeEval, AccountsForEnPassantAndTheOpenedFile) {
+  const chess::Move ep{
+      static_cast<std::uint16_t>(chess::to_index(chess::Square::E5)),
+      static_cast<std::uint16_t>(chess::to_index(chess::Square::D6)),
+      chess::OccupancyType::wP, chess::OccupancyType::bP,
+      chess::OccupancyType::empty, chess::kFlagEnPassant};
+  const auto free_pawn = parse_board("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1");
+  const auto defended = parse_board("4k3/8/8/3pP3/3r4/8/8/4K3 w - d6 0 1");
+  EXPECT_GT(chess::static_exchange_eval(free_pawn, ep), 0);
+  EXPECT_EQ(chess::static_exchange_eval(defended, ep), 0);
+}
+
+TEST(StaticExchangeEval, RejectsAKingRecaptureOntoADefendedSquare) {
+  const chess::Move capture{
+      static_cast<std::uint16_t>(chess::to_index(chess::Square::A7)),
+      static_cast<std::uint16_t>(chess::to_index(chess::Square::E7)),
+      chess::OccupancyType::wQ, chess::OccupancyType::bB,
+      chess::OccupancyType::empty, 0};
+
+  const auto defended =
+      parse_board("R4r2/Q3bp2/2p1k2p/1pB1p1p1/1P2Pn2/2Pq3P/5PP1/6K1 w - - 6 32");
+  const auto undefended =
+      parse_board("R4r2/Q3bp2/2p1k2p/1p2p1p1/1P2Pn2/2Pq3P/5PP1/6K1 w - - 6 32");
+  EXPECT_EQ(chess::static_exchange_eval(defended, capture), 330);
+  EXPECT_EQ(chess::static_exchange_eval(undefended, capture), -570);
+}
+
+TEST(StaticExchangeEval, ValuesThePromotedPieceDuringAnExchange) {
+  const chess::Move promotion{
+      static_cast<std::uint16_t>(chess::to_index(chess::Square::E7)),
+      static_cast<std::uint16_t>(chess::to_index(chess::Square::F8)),
+      chess::OccupancyType::wP, chess::OccupancyType::bR,
+      chess::OccupancyType::wQ, 0};
+
+  const auto free_rook =
+      parse_board("k4r2/4P3/8/8/8/8/8/K7 w - - 0 1");
+  const auto recapture_by_king =
+      parse_board("5rk1/4P3/8/8/8/8/8/K7 w - - 0 1");
+  EXPECT_EQ(chess::static_exchange_eval(free_rook, promotion), 1300);
+  EXPECT_EQ(chess::static_exchange_eval(recapture_by_king, promotion), 400);
+}
+
 TEST(ExchangeFindSmallestAttacker, FindsBishopAttacker) {
   const auto board = parse_board("b3k3/8/8/3P4/8/8/4K3/8 b - - 0 1");
   const int target_sq = chess::to_index(chess::Square::D5);

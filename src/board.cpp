@@ -143,6 +143,9 @@ Board parse_fen_string(std::string_view fen) {
       (fields.en_passant == "-")
           ? -1
           : (fields.en_passant[0] - 'a') + (fields.en_passant[1] - '1') * 8;
+  if (board.en_passant >= 0 && board.en_passant < 64) {
+    board.ep_square = bb_of(board.en_passant);
+  }
   board.ply_count = fields.fullmove_number.empty()
                         ? 1
                         : std::stoi(std::string(fields.fullmove_number));

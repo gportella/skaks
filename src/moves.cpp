@@ -7,7 +7,7 @@
 #include "chess/history.hpp"
 #include "chess/move_ordering.hpp"
 #include "chess/piece_values.hpp"
-#include "chess/pins.hpp"
+#include "chess/ray_tables.hpp"
 #include "chess/pst_tables.hpp"
 #include "chess/scoring_rules.hpp"
 #include "chess/types.hpp"
@@ -19,12 +19,6 @@
 #include <iostream>
 
 namespace chess {
-
-struct MoveKey {
-  uint32_t code;
-  int key;        // higher is better
-  uint16_t order; // original emission order for deterministic ties
-};
 
 inline int killer_priority(uint32_t code, const KillerTable* killers, int ply) {
   if (killers == nullptr || ply < 0 || ply >= MAX_PLY) {
@@ -51,19 +45,18 @@ inline int mvv_lva_score(OccupancyType captured, OccupancyType piece) {
 
 // Order: ttMove first, then captures by MVV-LVA + SEE, then quiets (killer
 // quiets boosted)
-void sort_moves(const Board& board,
-                std::array<uint32_t, kMaxMovementCount>& moves,
-                uint16_t move_count, uint32_t tt_code,
-                const KillerTable* killers,
-                const std::array<std::array<int, 64>, 64>* history_heuristic,
-                int ply, uint32_t counter_move_code,
-                const ContinuationHistoryTable* continuation_heuristic,
-                const Move* parent_move) {
-  std::array<MoveKey, kMaxMovementCount> keys;
-
-  for (uint16_t i = 0; i < move_count; ++i) {
+RankedMoves::RankedMoves(
+    const Board& board, const std::array<uint32_t, kMaxMovementCount>& moves,
+    uint16_t move_count, uint32_t tt_code, const KillerTable* killers,
+    const std::array<std::array<int, 64>, 64>* history_heuristic, int ply,
+    uint32_t counter_move_code,
+    const ContinuationHistoryTable* continuation_heuristic,
+    const Move* parent_move)
+    : move_count_(move_count) {
+  for (uint16_t i = 0; i < move_count_; ++i) {
     uint32_t m = moves[i];
     int key = 0;
+    int16_t cached_see = kNotScored;
 
     if (tt_code != 0 && m == tt_code) {
       key = 2'000'000; // force first
@@ -76,6 +69,10 @@ void sort_moves(const Board& board,
         auto pc = static_cast<OccupancyType>(move_piece(m));
         const int capture_score = mvv_lva_score(cap, pc);
         const int see_gain = static_exchange_eval(board, decode_move(m));
+        if (see_gain > kNotScored &&
+            see_gain <= std::numeric_limits<int16_t>::max()) {
+          cached_see = static_cast<int16_t>(see_gain);
+        }
         if (see_gain <= 0) {
           key = 80'000 + std::min(capture_score, 15'000);
         } else {
@@ -100,19 +97,57 @@ void sort_moves(const Board& board,
       }
     }
 
-    keys[i] = {m, key, i};
+    keys_[i] = {m, key, i, cached_see};
   }
+}
 
-  std::sort(keys.begin(), keys.begin() + move_count,
-            [](const MoveKey& a, const MoveKey& b) {
-              if (a.key == b.key) {
-                return a.order < b.order;
-              }
-              return a.key > b.key;
-            });
+int RankedMoves::capture_see(const Board& board, uint16_t index) const {
+  assert(index < ordered_count_);
+  const auto& key = keys_[index];
+  if (key.see != kNotScored) {
+    return key.see;
+  }
+  // The TT move receives its ranking without computing SEE.
+  return static_exchange_eval(board, decode_move(key.code));
+}
 
-  for (uint16_t i = 0; i < move_count; ++i)
-    moves[i] = keys[i].code;
+void RankedMoves::order_through(uint16_t index) {
+  if (index == 0) {
+    // The highest-ranked move comes first under MoveKey's ordering.
+    const auto first =
+        std::min_element(keys_.begin(), keys_.begin() + move_count_);
+    std::iter_swap(keys_.begin(), first);
+    ordered_count_ = 1;
+    return;
+  }
+  sort_remaining();
+}
+
+void RankedMoves::sort_remaining() {
+  std::sort(keys_.begin() + ordered_count_, keys_.begin() + move_count_);
+  ordered_count_ = move_count_;
+}
+
+void RankedMoves::copy_sorted_to(
+    std::array<uint32_t, kMaxMovementCount>& moves) {
+  sort_remaining();
+  for (uint16_t i = 0; i < move_count_; ++i) {
+    moves[i] = keys_[i].code;
+  }
+}
+
+void sort_moves(const Board& board,
+                std::array<uint32_t, kMaxMovementCount>& moves,
+                uint16_t move_count, uint32_t tt_code,
+                const KillerTable* killers,
+                const std::array<std::array<int, 64>, 64>* history_heuristic,
+                int ply, uint32_t counter_move_code,
+                const ContinuationHistoryTable* continuation_heuristic,
+                const Move* parent_move) {
+  RankedMoves ranked(board, moves, move_count, tt_code, killers,
+                     history_heuristic, ply, counter_move_code,
+                     continuation_heuristic, parent_move);
+  ranked.copy_sorted_to(moves);
 }
 
 std::array<uint32_t, kMaxMovementCount>
@@ -130,105 +165,34 @@ generate_legal_moves(Board& board, SideToMove stm, uint16_t& move_count,
   std::array<uint32_t, kMaxMovementCount> legal_moves{};
   uint16_t legal_move_count = 0;
   auto pseudo_moves = generate_all_moves(board, stm, move_count, type);
-  const bool in_check = is_check(board, stm);
-  PinnedMapByPiece pinned_map{};
-  bool use_pin_fastpath = false;
-  if (!in_check) {
-    const char* enable_pin = std::getenv("SKAKS_ENABLE_PIN_FASTPATH");
-    const auto side_idx = to_index(stm);
-    if (enable_pin && *enable_pin && board.king_list[side_idx].count > 0 &&
-        board.king_positions[side_idx] >= 0) {
-      build_pinned_map_into(board, stm, pinned_map);
-      use_pin_fastpath = true;
-    }
+  const auto side_idx = to_index(stm);
+  const int king_sq = board.king_positions[side_idx];
+  const auto king_piece =
+      stm == SideToMove::White ? OccupancyType::wK : OccupancyType::bK;
+  Bitboard origins_requiring_check = ~Bitboard{0};
+  if (stm == board.side_to_move && king_sq >= 0 && king_sq < 64 &&
+      !is_check(board, stm)) {
+    const auto& rook = ROOK_RAYS[static_cast<std::size_t>(king_sq)];
+    const auto& bishop = BISHOP_RAYS[static_cast<std::size_t>(king_sq)];
+    origins_requiring_check =
+        rook.north | rook.south | rook.east | rook.west | bishop.northeast |
+        bishop.northwest | bishop.southeast | bishop.southwest;
   }
 
   for (uint16_t i = 0; i < move_count; ++i) {
-    Move m = decode_move(pseudo_moves[i]);
-    if (use_pin_fastpath) {
-      const OccupancyType king_piece =
-          (stm == SideToMove::White) ? OccupancyType::wK : OccupancyType::bK;
-      const bool is_king_move = (m.moving_pc == king_piece);
-      const bool is_ep = flag_is_ep(m.flags);
-      if (!is_king_move && !is_ep) {
-        const auto side_idx = to_index(stm);
-        const int king_sq = board.king_positions[side_idx];
-        if (king_sq >= 0) {
-          const Bitboard from_mask = Bitboard(1) << m.from;
-          const auto& rook_rays = ROOK_RAYS[static_cast<std::size_t>(king_sq)];
-          const auto& bishop_rays =
-              BISHOP_RAYS[static_cast<std::size_t>(king_sq)];
-          const Bitboard rook_lines = rook_rays.north | rook_rays.south |
-                                      rook_rays.east | rook_rays.west;
-          const Bitboard bishop_lines =
-              bishop_rays.northeast | bishop_rays.northwest |
-              bishop_rays.southeast | bishop_rays.southwest;
-          if ((from_mask & (rook_lines | bishop_lines)) != 0) {
-            // Moving a piece that sits on a king ray can expose check.
-            // Fall back to full legality check.
-            goto full_legality_check;
-          }
-        }
-        const std::size_t from = static_cast<std::size_t>(m.from);
-        bool pinned = false;
-        Bitboard pin_mask = 0;
-
-        switch (m.moving_pc) {
-        case OccupancyType::wB:
-        case OccupancyType::bB: {
-          const auto& entry = pinned_map.bishop_pins[from];
-          pinned = entry.mask != 0;
-          pin_mask = entry.mask;
-          break;
-        }
-        case OccupancyType::wR:
-        case OccupancyType::bR: {
-          const auto& entry = pinned_map.rook_pins[from];
-          pinned = entry.mask != 0;
-          pin_mask = entry.mask;
-          break;
-        }
-        case OccupancyType::wQ:
-        case OccupancyType::bQ: {
-          const auto& entry = pinned_map.queen_pins[from];
-          pinned = entry.mask != 0;
-          pin_mask = entry.mask;
-          break;
-        }
-        case OccupancyType::wP:
-        case OccupancyType::bP: {
-          const auto& entry = pinned_map.pawn_pins[from];
-          pinned = entry.mask != 0;
-          pin_mask = entry.mask;
-          break;
-        }
-        case OccupancyType::wN:
-        case OccupancyType::bN: {
-          const auto& entry = pinned_map.knight_pins[from];
-          pinned = (entry.mask == 0);
-          pin_mask = entry.mask;
-          break;
-        }
-        default:
-          break;
-        }
-
-        if (pinned) {
-          const Bitboard to_mask = Bitboard(1) << m.to;
-          if ((pin_mask & to_mask) == 0) {
-            continue;
-          }
-        }
-
-        legal_moves[legal_move_count++] = pseudo_moves[i];
-        continue;
-      }
+    const auto code = pseudo_moves[i];
+    const Move m = decode_move(code);
+    // Outside check, only vacating a king ray can expose a slider attack.
+    // King moves and en passant change more than the origin on those rays.
+    if (!(origins_requiring_check & (Bitboard{1} << m.from)) &&
+        m.moving_pc != king_piece && !flag_is_ep(m.flags)) {
+      legal_moves[legal_move_count++] = code;
+      continue;
     }
 
-  full_legality_check:
     Undo u = make_move(board, m);
     if (!is_check(board, stm)) {
-      legal_moves[legal_move_count++] = pseudo_moves[i];
+      legal_moves[legal_move_count++] = code;
     }
     undo_move(board, u);
   }

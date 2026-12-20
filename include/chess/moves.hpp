@@ -6,7 +6,9 @@
 #include "chess/types.hpp"
 
 #include <array>
+#include <cassert>
 #include <cstdint>
+#include <limits>
 
 namespace chess {
 
@@ -194,6 +196,55 @@ bool is_quiet_position(Board& board, SideToMove stm);
 inline bool is_quiet_position(Board& board) {
   return is_quiet_position(board, board.side_to_move);
 }
+
+class RankedMoves {
+public:
+  RankedMoves(
+      const Board& board, const std::array<uint32_t, kMaxMovementCount>& moves,
+      uint16_t move_count, uint32_t tt_code = 0,
+      const KillerTable* killers = nullptr,
+      const std::array<std::array<int, 64>, 64>* history_heuristic = nullptr,
+      int ply = -1, uint32_t counter_move_code = 0,
+      const ContinuationHistoryTable* continuation_heuristic = nullptr,
+      const Move* parent_move = nullptr);
+
+  // Scores are fixed at construction, before the search updates history.
+  uint32_t operator[](uint16_t index) {
+    assert(index < move_count_);
+    if (index >= ordered_count_) {
+      order_through(index);
+    }
+    return keys_[index].code;
+  }
+
+  void copy_sorted_to(std::array<uint32_t, kMaxMovementCount>& moves);
+  int capture_see(const Board& board, uint16_t index) const;
+
+private:
+  static constexpr int16_t kNotScored = std::numeric_limits<int16_t>::min();
+
+  struct MoveKey {
+    uint32_t code;
+    int score;
+    uint16_t emission_index;
+    int16_t see;
+
+    bool operator<(const MoveKey& other) const {
+      if (score == other.score) {
+        return emission_index < other.emission_index;
+      }
+      return score > other.score;
+    }
+  };
+
+  void order_through(uint16_t index);
+  void sort_remaining();
+
+  std::array<MoveKey, kMaxMovementCount> keys_;
+  uint16_t move_count_;
+  uint16_t ordered_count_ = 0;
+};
+
 void sort_moves(
     const Board& board, std::array<uint32_t, kMaxMovementCount>& moves,
     uint16_t move_count, uint32_t tt_code = 0,

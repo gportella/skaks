@@ -29,7 +29,7 @@ namespace {} // namespace
 // Further down we got the emission of moves for each piece type
 
 // King attacks
-Bitboard king_attack_bm(Board board, u_int8_t sq, SideToMove sidetm) {
+Bitboard king_attack_bm(const Board& board, u_int8_t sq, SideToMove sidetm) {
   auto friendly = board.occupancy[to_index(sidetm)];
   auto attacks = KING_ATTACKS[static_cast<std::size_t>(sq)];
   return attacks & ~friendly;
@@ -42,7 +42,7 @@ Bitboard king_attack_bm(Board board, u_int8_t sq, SideToMove sidetm) {
  * @param[in] what side are we moving
  * @return a bitboard with possible locations to attack
  */
-Bitboard knight_attack_bm(Board board, u_int8_t sq, SideToMove sidetm) {
+Bitboard knight_attack_bm(const Board& board, u_int8_t sq, SideToMove sidetm) {
   auto friendly = board.occupancy[to_index(sidetm)];
   auto attacks = KNIGHT_ATTACKS[static_cast<std::size_t>(sq)];
   return attacks & ~friendly;
@@ -55,7 +55,7 @@ Bitboard knight_attack_bm(Board board, u_int8_t sq, SideToMove sidetm) {
  * @param[in] what side are we moving
  * @return a bitboard with possible locations to attack
  */
-Bitboard rook_attack_bm(Board board, u_int8_t sq, SideToMove sidetm) {
+Bitboard rook_attack_bm(const Board& board, u_int8_t sq, SideToMove sidetm) {
   auto occ = board.occupancy[to_index(PieceColor::Both)];
   auto friendly = board.occupancy[to_index(sidetm)];
   auto attacks = rook_attacks_from(sq, occ);
@@ -69,7 +69,7 @@ Bitboard rook_attack_bm(Board board, u_int8_t sq, SideToMove sidetm) {
  * @param[in] what side are we moving
  * @return a bitboard with possible locations to attack
  */
-Bitboard bishop_attack_bm(Board board, u_int8_t sq, SideToMove sidetm) {
+Bitboard bishop_attack_bm(const Board& board, u_int8_t sq, SideToMove sidetm) {
   auto occ = board.occupancy[to_index(PieceColor::Both)];
   auto friendly = board.occupancy[to_index(sidetm)];
   auto attacks = bishop_attacks_from(sq, occ);
@@ -83,7 +83,7 @@ Bitboard bishop_attack_bm(Board board, u_int8_t sq, SideToMove sidetm) {
  * @param[in] what side are we moving
  * @return a bitboard with possible locations to attack
  */
-Bitboard queen_attack_bm(Board board, u_int8_t sq, SideToMove sidetm) {
+Bitboard queen_attack_bm(const Board& board, u_int8_t sq, SideToMove sidetm) {
   return rook_attack_bm(board, sq, sidetm) | bishop_attack_bm(board, sq, sidetm);
 }
 
@@ -317,7 +317,7 @@ void emit_white_pawn_moves(const Board& b, const PawnMasks& pm,
           if ((pawns >> from) & 1ULL) {
             assert(move_count + 1 < kMaxMovementCount);
             out[move_count++] = encode_move(from, to, OccupancyType::wP,
-                                            /*captured=*/OccupancyType::empty,
+                                            /*captured=*/OccupancyType::bP,
                                             /*promo=*/OccupancyType::empty,
                                             /*flags=*/kFlagEnPassant); // EP flag
           }
@@ -327,7 +327,7 @@ void emit_white_pawn_moves(const Board& b, const PawnMasks& pm,
           if ((pawns >> from) & 1ULL) {
             assert(move_count + 1 < kMaxMovementCount);
             out[move_count++] = encode_move(from, to, OccupancyType::wP,
-                                            /*captured=*/OccupancyType::empty,
+                                            /*captured=*/OccupancyType::bP,
                                             /*promo=*/OccupancyType::empty,
                                             /*flags=*/kFlagEnPassant); // EP flag
           }
@@ -492,7 +492,7 @@ void emit_black_pawn_moves(const Board& b, const PawnMasks& pm,
           if ((pawns >> from) & 1ULL) {
             assert(move_count + 1 < kMaxMovementCount);
             out[move_count++] = encode_move(from, to, OccupancyType::bP,
-                                            /*captured=*/OccupancyType::empty,
+                                            /*captured=*/OccupancyType::wP,
                                             /*promo=*/OccupancyType::empty,
                                             /*flags=*/kFlagEnPassant); // EP flag
           }
@@ -502,7 +502,7 @@ void emit_black_pawn_moves(const Board& b, const PawnMasks& pm,
           if ((pawns >> from) & 1ULL) {
             assert(move_count + 1 < kMaxMovementCount);
             out[move_count++] = encode_move(from, to, OccupancyType::bP,
-                                            /*captured=*/OccupancyType::empty,
+                                            /*captured=*/OccupancyType::wP,
                                             /*promo=*/OccupancyType::empty,
                                             /*flags=*/kFlagEnPassant); // EP flag
           }

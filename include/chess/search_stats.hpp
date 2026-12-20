@@ -6,11 +6,24 @@
 
 namespace chess {
 
+struct LmrStats {
+  std::atomic<std::uint64_t> probes{0};
+  std::atomic<std::uint64_t> researches{0};
+
+  void reset() {
+    probes.store(0, std::memory_order_relaxed);
+    researches.store(0, std::memory_order_relaxed);
+  }
+};
+
 struct SearchStats {
+  LmrStats cut_node_lmr;
+  LmrStats other_lmr;
   std::atomic<std::uint64_t> quiescence_nodes{0};
   std::atomic<std::uint64_t> quiescence_stand_pat_cutoffs{0};
   std::atomic<std::uint64_t> quiescence_zero_gain_skips{0};
   std::atomic<std::uint64_t> quiescence_delta_prunes{0};
+  std::atomic<std::uint64_t> null_move_attempts{0};
   std::atomic<std::uint64_t> null_move_cutoffs{0};
   std::atomic<std::uint64_t> lmp_prunes{0};
   std::atomic<std::uint64_t> pvs_researches{0};
@@ -41,10 +54,13 @@ inline SearchStats& search_stats() {
 
 inline void reset_search_stats() {
   auto& stats = search_stats();
+  stats.cut_node_lmr.reset();
+  stats.other_lmr.reset();
   stats.quiescence_nodes.store(0, std::memory_order_relaxed);
   stats.quiescence_stand_pat_cutoffs.store(0, std::memory_order_relaxed);
   stats.quiescence_zero_gain_skips.store(0, std::memory_order_relaxed);
   stats.quiescence_delta_prunes.store(0, std::memory_order_relaxed);
+  stats.null_move_attempts.store(0, std::memory_order_relaxed);
   stats.null_move_cutoffs.store(0, std::memory_order_relaxed);
   stats.lmp_prunes.store(0, std::memory_order_relaxed);
   stats.pvs_researches.store(0, std::memory_order_relaxed);

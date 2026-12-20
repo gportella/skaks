@@ -10,6 +10,7 @@
 #include "chess/search_params.hpp"
 #include "chess/syzygy.hpp"
 #include "chess/types_io.hpp"
+#include "chess/version.hpp"
 
 #include <algorithm>
 #include <array>
@@ -28,8 +29,14 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
+#include <type_traits>
 #include <utility>
+
+#if defined(__APPLE__) || defined(__linux__)
+#include <pthread.h>
+#endif
 
 namespace chess {
 namespace {
@@ -505,13 +512,75 @@ GoParameters parse_go_arguments(std::string_view args, int fallback_depth) {
   return parsed;
 }
 
+class UciSearchWorker {
+public:
+  template <typename Fn> void start(Fn&& fn) {
+#if defined(__APPLE__) || defined(__linux__)
+    // Match the stack allocation of the POSIX search helpers. The default
+    // stack on macOS is too small for the recursive search and move lists.
+    constexpr std::size_t kSearchStackBytes = 16 * 1024 * 1024;
+    using Task = std::decay_t<Fn>;
+    auto task = std::make_unique<Task>(std::forward<Fn>(fn));
+    pthread_attr_t attr;
+    int error = pthread_attr_init(&attr);
+    if (error != 0) {
+      throw std::system_error(error, std::generic_category());
+    }
+    error = pthread_attr_setstacksize(&attr, kSearchStackBytes);
+    if (error == 0) {
+      Task* data = task.release();
+      error = pthread_create(
+          &worker_, &attr,
+          [](void* arg) -> void* {
+            std::unique_ptr<Task> entry(static_cast<Task*>(arg));
+            (*entry)();
+            return nullptr;
+          },
+          data);
+      if (error != 0) {
+        task.reset(data);
+      }
+    }
+    pthread_attr_destroy(&attr);
+    if (error != 0) {
+      throw std::system_error(error, std::generic_category());
+    }
+    started_ = true;
+#else
+    worker_ = std::thread(std::forward<Fn>(fn));
+#endif
+  }
+
+  void join() {
+#if defined(__APPLE__) || defined(__linux__)
+    if (started_) {
+      pthread_join(worker_, nullptr);
+      started_ = false;
+    }
+#else
+    if (worker_.joinable()) {
+      worker_.join();
+    }
+#endif
+  }
+
+private:
+#if defined(__APPLE__) || defined(__linux__)
+  pthread_t worker_{};
+  bool started_ = false;
+#else
+  std::thread worker_;
+#endif
+};
+
 struct AsyncSearchState {
-  std::thread worker;
+  UciSearchWorker worker;
   std::atomic<bool> abort_flag{false};
   std::mutex mutex;
   bool active = false;
   bool pondering = false;
   bool result_ready = false;
+  int root_ply = 0;
   std::unique_ptr<SearchResult> result;
   std::unique_ptr<Board> board;
 };
@@ -537,7 +606,23 @@ inline bool rule50_draw_reached(const Board& board) {
   return board.fifty_move_counter >= 100;
 }
 
-void emit_search_info_line(Board& board, const SearchResult& result) {
+void append_uci_score(std::ostream& out, SideToMove stm, int root_ply,
+                      const SearchResult& result) {
+  // Root tablebase results already use the side-to-move perspective.
+  const int score = (result.from_syzygy || stm == SideToMove::White)
+                        ? result.score
+                        : -result.score;
+  if (is_mate_score(score)) {
+    const int root_score = encode_mate_score(score, root_ply);
+    const int moves = mate_moves_from_score(root_score);
+    out << "mate " << (score < 0 ? -moves : moves);
+  } else {
+    out << "cp " << score;
+  }
+}
+
+void emit_search_info_line(Board& board, const SearchResult& result,
+                           int root_ply) {
   const std::uint64_t elapsed_ms = std::max<std::uint64_t>(1, result.elapsed_ms);
   const std::uint64_t nodes = result.nodes;
   const std::uint64_t nps = (nodes * 1000ULL) / elapsed_ms;
@@ -555,16 +640,7 @@ void emit_search_info_line(Board& board, const SearchResult& result) {
   std::ostringstream info_line;
   info_line << "info depth " << printed_depth << " seldepth "
             << printed_sel_depth << " score ";
-  if (is_mate_score(result.score)) {
-    const int mate_moves = mate_moves_from_score(result.score);
-    info_line << "mate ";
-    if (result.score < 0) {
-      info_line << '-';
-    }
-    info_line << mate_moves;
-  } else {
-    info_line << "cp " << result.score;
-  }
+  append_uci_score(info_line, board.side_to_move, root_ply, result);
   info_line << " time " << elapsed_ms << " nodes " << nodes << " nps " << nps;
 
   if (result.pv_length > 0 && !result.principal_variation.empty()) {
@@ -605,7 +681,8 @@ void emit_search_info_line(Board& board, const SearchResult& result) {
   std::cout.flush();
 }
 
-void emit_search_result(Board& board, const SearchResult& result) {
+void emit_search_result(Board& board, const SearchResult& result,
+                        int root_ply) {
   bool has_move =
       result.best_move.moving_pc != OccupancyType::empty && !result.aborted;
   Move chosen_move = result.best_move;
@@ -736,16 +813,7 @@ void emit_search_result(Board& board, const SearchResult& result) {
   std::ostringstream info_line;
   info_line << "info depth " << printed_depth << " seldepth "
             << printed_sel_depth << " score ";
-  if (is_mate_score(result.score)) {
-    const int mate_moves = mate_moves_from_score(result.score);
-    info_line << "mate ";
-    if (result.score < 0) {
-      info_line << '-';
-    }
-    info_line << mate_moves;
-  } else {
-    info_line << "cp " << result.score;
-  }
+  append_uci_score(info_line, board.side_to_move, root_ply, result);
   info_line << " time " << elapsed_ms << " nodes " << nodes << " nps " << nps;
   if (has_move) {
     const std::string& pv_output = pv_line.empty() ? bestmove : pv_line;
@@ -803,11 +871,7 @@ void run_uci_loop(Engine& engine, int default_depth,
   int hash_mb = static_cast<int>(DEFAULT_HASH_MB);
   engine.resize_transposition_table_mb(static_cast<std::size_t>(hash_mb));
 
-  auto join_worker = [&]() {
-    if (search_state->worker.joinable()) {
-      search_state->worker.join();
-    }
-  };
+  auto join_worker = [&]() { search_state->worker.join(); };
 
   auto reset_state = [&](bool clear_result) {
     std::lock_guard<std::mutex> lock(search_state->mutex);
@@ -830,17 +894,19 @@ void run_uci_loop(Engine& engine, int default_depth,
   auto start_search = [&](SearchParameters params, bool ponder) {
     stop_search(true);
     params.abort_flag = &search_state->abort_flag;
+    const int root_ply = std::max(0, engine.history().ply_count - 1);
     {
       std::lock_guard<std::mutex> lock(search_state->mutex);
       search_state->board = std::make_unique<Board>(board);
       search_state->active = true;
       search_state->pondering = ponder;
       search_state->result_ready = false;
+      search_state->root_ply = root_ply;
       search_state->result.reset();
     }
     search_state->abort_flag.store(false, std::memory_order_relaxed);
-    search_state->worker = std::thread(
-        [state_ptr = search_state, engine_ptr = &engine, params]() mutable {
+    search_state->worker.start(
+        [state_ptr = search_state, engine_ptr = &engine, params, root_ply]() mutable {
           Board* worker_board = nullptr;
           {
             std::lock_guard<std::mutex> lock(state_ptr->mutex);
@@ -856,9 +922,9 @@ void run_uci_loop(Engine& engine, int default_depth,
             return;
           }
 
-          params.info_callback = [worker_board](const SearchResult& res) {
+          params.info_callback = [worker_board, root_ply](const SearchResult& res) {
             if (worker_board) {
-              emit_search_info_line(*worker_board, res);
+              emit_search_info_line(*worker_board, res, root_ply);
             }
           };
           SearchResult res = engine_ptr->search(*worker_board, params);
@@ -884,7 +950,7 @@ void run_uci_loop(Engine& engine, int default_depth,
           }
 
           if (!res.aborted && deliver_now && board_for_output) {
-            emit_search_result(*board_for_output, res);
+            emit_search_result(*board_for_output, res, root_ply);
           }
 
           std::lock_guard<std::mutex> lock(state_ptr->mutex);
@@ -914,8 +980,9 @@ void run_uci_loop(Engine& engine, int default_depth,
     std::string keyword;
     cmd >> keyword;
     if (keyword == "uci") {
-      log_uci("out", "id name Skaks");
-      std::cout << "id name Skaks" << '\n';
+      const std::string engine_id = "id name Skaks " + std::string(kEngineVersion);
+      log_uci("out", engine_id);
+      std::cout << engine_id << '\n';
       log_uci("out", "id author G Portella -- NNUE by Stockfish developers");
       std::cout << "id author G Portella -- NNUE by Stockfish developers"
                 << '\n';
@@ -1208,7 +1275,7 @@ void run_uci_loop(Engine& engine, int default_depth,
         }
       }
       if (ready_result && ready_board) {
-        emit_search_result(*ready_board, *ready_result);
+        emit_search_result(*ready_board, *ready_result, search_state->root_ply);
       }
     }
   }

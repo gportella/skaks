@@ -10,6 +10,44 @@ namespace chess {
 Board parse_fen_string(std::string_view fen);
 }
 
+TEST(LegalMoveGeneration, MatchesFullKingSafetyChecksInEmissionOrder) {
+  const std::string_view positions[] = {
+      chess::kStartFEN,
+      "r3k2r/1P6/8/8/8/8/6p1/R3K2R w KQkq - 0 1",
+      "r3k2r/1P6/8/8/8/8/6p1/R3K2R b KQkq - 0 1",
+      "k3r3/8/8/3pP3/8/8/8/4K3 w - d6 0 1",
+      "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1",
+      "4k3/8/8/8/8/8/4r3/3QK3 w - - 0 1",
+      "k3r3/8/8/8/1b6/8/8/4K3 w - - 0 1",
+  };
+  const chess::MoveGenType::Type modes[] = {
+      chess::MoveGenType::AllMoves, chess::MoveGenType::CapturesOnly,
+      chess::MoveGenType::QuietMovesOnly};
+  for (const auto fen : positions) {
+    SCOPED_TRACE(fen);
+    auto board = chess::initial_board(fen);
+    const auto stm = board.side_to_move;
+    const auto original_key = board.position_key;
+    for (const auto mode : modes) {
+      uint16_t count = 0;
+      const auto pseudo = chess::generate_all_moves(board, stm, count, mode);
+      std::vector<uint32_t> expected;
+      for (uint16_t i = 0; i < count; ++i) {
+        const auto undo = chess::make_move(board, chess::decode_move(pseudo[i]));
+        if (!chess::is_check(board, stm)) {
+          expected.push_back(pseudo[i]);
+        }
+        chess::undo_move(board, undo);
+      }
+      const auto legal = chess::generate_legal_moves(board, stm, count, mode);
+      const std::vector<uint32_t> actual(legal.begin(), legal.begin() + count);
+      EXPECT_EQ(expected, actual);
+      EXPECT_EQ(board.position_key, original_key);
+      EXPECT_EQ(chess::board_to_fen(board), fen);
+    }
+  }
+}
+
 namespace {
 
 chess::Board make_board(std::string_view fen) {
@@ -450,7 +488,7 @@ TEST(MoveApplication, DoublePushCreatesEnPassantTargetForOpponent) {
       chess::generate_legal_moves(board, chess::SideToMove::White, move_count);
   const auto ep_move =
       encode_move(chess::Square::E5, chess::Square::D6, chess::OccupancyType::wP,
-                  chess::OccupancyType::empty, chess::OccupancyType::empty,
+                  chess::OccupancyType::bP, chess::OccupancyType::empty,
                   chess::kFlagEnPassant);
   const auto it = std::find(legal.begin(), legal.begin() + move_count, ep_move);
   EXPECT_NE(it, legal.begin() + move_count);

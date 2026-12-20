@@ -1,5 +1,6 @@
 #include "chess/engine.hpp"
 #include "chess/uci.hpp"
+#include "chess/version.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -55,7 +56,7 @@ public:
 namespace chess {
 namespace {
 
-TEST(UciLoopTests, AdvertisesThreadsOption) {
+TEST(UciLoopTests, AdvertisesVersionAndThreadsOption) {
   Engine engine;
   std::istringstream input("uci\nquit\n");
   std::ostringstream output;
@@ -67,6 +68,8 @@ TEST(UciLoopTests, AdvertisesThreadsOption) {
   run_uci_loop(engine, 4);
 
   const std::string out = output.str();
+  const auto id = std::string("id name Skaks ") + std::string(kEngineVersion);
+  EXPECT_NE(out.find(id + '\n'), std::string::npos);
   EXPECT_NE(out.find("option name Threads"), std::string::npos);
 }
 
