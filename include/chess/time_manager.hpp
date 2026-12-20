@@ -17,6 +17,12 @@ public:
   void start();
   void set_complexity_hint(double hint);
 
+  // Called only between completed iterations. Scores use the root side's POV.
+  [[nodiscard]] bool should_start_next(std::uint64_t elapsed,
+                                       std::uint64_t iteration_ms,
+                                       int stable_depths, int score_change,
+                                       double best_move_share) const;
+
   [[nodiscard]] bool enabled() const {
     return enabled_;
   }
@@ -41,6 +47,7 @@ private:
   bool enabled_ = false;
   std::uint64_t soft_limit_ms_ = 0;
   std::uint64_t hard_limit_ms_ = 0;
+  bool fixed_time_ = false;
   bool complexity_scale_applied_ = false;
 };
 

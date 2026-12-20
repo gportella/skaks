@@ -58,6 +58,13 @@ const TimeRegimeProfile& select_time_regime(std::uint64_t total_ms,
 std::uint64_t clamp_positive(std::uint64_t value) {
   return std::max<std::uint64_t>(value, kMinTimeMs);
 }
+
+std::uint64_t reserve_stop_overhead(std::uint64_t budget) {
+  // Leave room for worker shutdown on short searches without a step at 50 ms.
+  const auto shutdown = std::min<std::uint64_t>(12, budget / 4);
+  const auto reserve = std::min(kStopOverheadMs, std::max(shutdown, budget / 10));
+  return clamp_positive(budget - reserve);
+}
 } // namespace
 
 namespace detail {
@@ -74,6 +81,7 @@ void TimeManager::configure(SideToMove stm, const SearchLimits& limits) {
   running_ = false;
   soft_limit_ms_ = 0;
   hard_limit_ms_ = 0;
+  fixed_time_ = limits.per_move;
   complexity_scale_applied_ = false;
 
   const bool trace = std::getenv("SKAKS_TIME_TRACE") != nullptr;
@@ -88,15 +96,9 @@ void TimeManager::configure(SideToMove stm, const SearchLimits& limits) {
   if (limits.per_move) {
     const std::uint64_t cap = clamp_positive(limits.move_time_ms);
     const std::uint64_t margin =
-        std::max<std::uint64_t>(cap / 10, kSafetyMarginMs);
-    hard_limit_ms_ = cap;
-    soft_limit_ms_ = (cap > margin) ? (cap - margin) : cap;
-    if (hard_limit_ms_ > kStopOverheadMs) {
-      hard_limit_ms_ -= kStopOverheadMs;
-    }
-    if (soft_limit_ms_ > kStopOverheadMs) {
-      soft_limit_ms_ -= kStopOverheadMs;
-    }
+        std::min(cap / 4, std::max(cap / 10, kSafetyMarginMs));
+    hard_limit_ms_ = reserve_stop_overhead(cap);
+    soft_limit_ms_ = reserve_stop_overhead(cap - margin);
     if (trace) {
       std::ostringstream oss;
       oss << "[time-trace] per_move cap=" << cap << " soft=" << soft_limit_ms_
@@ -150,62 +152,18 @@ void TimeManager::configure(SideToMove stm, const SearchLimits& limits) {
   }
 
   const double aggressive_budget = base_budget * aggressive_factor;
-  const std::uint64_t spend_cap = [total]() -> std::uint64_t {
-    if (total == 0) {
-      return std::numeric_limits<std::uint64_t>::max();
-    }
-    if (total <= 150) {
-      return total;
-    }
-    const std::uint64_t conservative = total / 2;
-    const std::uint64_t aggressive =
-        (total > kReserveBufferMs) ? (total - kReserveBufferMs) : total;
-    return std::max(conservative, aggressive);
-  }();
+  const std::uint64_t spend_cap =
+      total == 0 ? std::numeric_limits<std::uint64_t>::max()
+                 : total - std::min(kReserveBufferMs, total / 2);
 
   const std::uint64_t base_ms = clamp_positive(static_cast<std::uint64_t>(
       std::round(std::min(aggressive_budget, static_cast<double>(spend_cap)))));
 
-  soft_limit_ms_ = base_ms;
-
-  std::uint64_t extension = std::max<std::uint64_t>(
-      static_cast<std::uint64_t>(base_ms / 3), increment);
-  if (total > 0) {
-    const std::uint64_t reserve =
-        (total > kReserveBufferMs) ? kReserveBufferMs : 0;
-    const std::uint64_t absolute_cap =
-        (total > reserve) ? (total - reserve) : total;
-    hard_limit_ms_ = std::min(base_ms + extension, absolute_cap);
-    if (base_ms + extension > absolute_cap && increment > 0) {
-      hard_limit_ms_ =
-          std::min<std::uint64_t>(base_ms + (increment * 2), absolute_cap);
-    }
-  } else {
-    hard_limit_ms_ = base_ms + extension;
-  }
-
-  if (total > 0 && total <= 180'000) {
-    const std::uint64_t blitz_soft_cap =
-        std::max<std::uint64_t>(increment * 2, base_ms);
-    const std::uint64_t blitz_hard_cap = blitz_soft_cap + increment;
-    soft_limit_ms_ = std::min(soft_limit_ms_, blitz_soft_cap);
-    hard_limit_ms_ = std::min(hard_limit_ms_, blitz_hard_cap);
-  }
-
-  if (increment == 0 && total > 0 && total < 5'000) {
-    hard_limit_ms_ = std::min<std::uint64_t>(hard_limit_ms_, total);
-    soft_limit_ms_ = std::min<std::uint64_t>(soft_limit_ms_, hard_limit_ms_);
-  }
-
-  hard_limit_ms_ = std::max(hard_limit_ms_, soft_limit_ms_);
-  soft_limit_ms_ = clamp_positive(soft_limit_ms_);
-  hard_limit_ms_ = clamp_positive(hard_limit_ms_);
-  if (hard_limit_ms_ > kStopOverheadMs) {
-    hard_limit_ms_ -= kStopOverheadMs;
-  }
-  if (soft_limit_ms_ > kStopOverheadMs) {
-    soft_limit_ms_ -= kStopOverheadMs;
-  }
+  // Allow the current iteration to finish, even on clocks without increment.
+  // Never borrow a future increment or scale the deadline with complexity.
+  const auto extension = std::min(base_ms / 2, spend_cap - base_ms);
+  soft_limit_ms_ = reserve_stop_overhead(base_ms);
+  hard_limit_ms_ = reserve_stop_overhead(base_ms + extension);
   if (trace) {
     std::ostringstream oss;
     oss << "[time-trace] total=" << total << " inc=" << increment
@@ -216,23 +174,43 @@ void TimeManager::configure(SideToMove stm, const SearchLimits& limits) {
 }
 
 void TimeManager::set_complexity_hint(double hint) {
-  if (!enabled_ || complexity_scale_applied_) {
+  if (!enabled_ || fixed_time_ || complexity_scale_applied_) {
     return;
   }
-  const double clamped = std::clamp(hint, 0.0, 1.5);
-  const double factor = std::clamp(1.0 + clamped * 0.2, 0.85, 1.3);
-
-  const auto scale_value = [&](std::uint64_t value) -> std::uint64_t {
-    const double scaled = static_cast<double>(value) * factor;
-    return clamp_positive(static_cast<std::uint64_t>(std::round(scaled)));
-  };
-
-  const std::uint64_t new_soft = scale_value(soft_limit_ms_);
-  const std::uint64_t new_hard = scale_value(hard_limit_ms_);
-
-  soft_limit_ms_ = std::min(new_soft, new_hard);
-  hard_limit_ms_ = std::max(new_soft, new_hard);
+  const double factor = 1.0 + 0.1 * std::clamp(hint, 0.0, 1.5);
+  soft_limit_ms_ = std::min(hard_limit_ms_, static_cast<std::uint64_t>(
+      std::round(static_cast<double>(soft_limit_ms_) * factor)));
   complexity_scale_applied_ = true;
+}
+
+bool TimeManager::should_start_next(std::uint64_t elapsed,
+                                    std::uint64_t iteration_ms,
+                                    int stable_depths, int score_change,
+                                    double best_move_share) const {
+  if (!enabled_) {
+    return true;
+  }
+  if (fixed_time_) {
+    return elapsed < soft_limit_ms_;
+  }
+  if (elapsed >= hard_limit_ms_) {
+    return false;
+  }
+
+  // A changing PV or a deteriorating score merits another attempt. Discount
+  // stable moves only when the score has also settled.
+  double factor = 1.0;
+  if (stable_depths == 0 || score_change <= -50) {
+    factor = 1.2;
+  } else if (stable_depths >= 3 && std::abs(score_change) <= 20) {
+    factor = best_move_share >= 0.70 ? 0.75 : 0.90;
+  }
+  const double target = static_cast<double>(soft_limit_ms_) * factor;
+  const double spent = static_cast<double>(elapsed);
+  // Iteration costs are noisy. Only forecast late in the budget, and
+  // require room for at least one more iteration of comparable cost.
+  return spent < target &&
+         (spent < target * 0.6 || iteration_ms < hard_limit_ms_ - elapsed);
 }
 
 void TimeManager::start() {

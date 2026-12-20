@@ -452,13 +452,13 @@ GoParameters parse_go_arguments(std::string_view args, int fallback_depth) {
     } else if (token == "wtime") {
       std::uint64_t wtime = 0;
       if (stream >> wtime) {
-        parsed.limits.white_time_ms = wtime;
+        parsed.limits.white_time_ms = std::max<std::uint64_t>(1, wtime);
         have_wtime = true;
       }
     } else if (token == "btime") {
       std::uint64_t btime = 0;
       if (stream >> btime) {
-        parsed.limits.black_time_ms = btime;
+        parsed.limits.black_time_ms = std::max<std::uint64_t>(1, btime);
         have_btime = true;
       }
     } else if (token == "winc") {

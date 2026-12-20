@@ -101,6 +101,7 @@ struct SearchScratch {
   MoveOrderingTables ordering;
   NnueAdapter* nnue_adapter = nullptr;
   TimeManager* time_manager = nullptr;
+  std::uint64_t root_best_nodes = 0;
   std::uint64_t node_limit = 0;
   bool use_nodes = false;
   int max_ply = 0;
@@ -109,8 +110,6 @@ struct SearchScratch {
   LazySmpThread* thread = nullptr;
   struct EvalCorrectionHistory* corr = nullptr;
 };
-
-constexpr std::uint64_t kTimeCheckMask = 0x3FFULL;
 
 bool search_stats_print_enabled() {
   static bool initialized = false;
@@ -149,16 +148,7 @@ inline bool should_abort_due_to_time(SearchScratch& scratch,
     }
     return true;
   }
-  if ((nodes & kTimeCheckMask) != 0) {
-    return false;
-  }
-  if (!scratch.time_manager->soft_limit_reached()) {
-    return false;
-  }
-  if (scratch.abort_requested) {
-    scratch.abort_requested->store(true, std::memory_order_relaxed);
-  }
-  return true;
+  return false;
 }
 
 std::optional<int> search_quiescence(
@@ -1450,7 +1440,7 @@ alphabeta_minimax(Board& board, int depth, int alpha, int beta, SideToMove stm,
   // the main thread or from an SMP helper
   auto apply_result = [&](const Move& current_move,
                           const SearchResult& child_result,
-                          int score_value) -> bool {
+                          int score_value, std::uint64_t move_nodes) -> bool {
     if (cutoff_triggered) {
       return true;
     }
@@ -1466,6 +1456,9 @@ alphabeta_minimax(Board& board, int depth, int alpha, int beta, SideToMove stm,
     if (is_better) {
       best.score = score_value;
       best.best_move = current_move;
+      if (ply_from_root == 0) {
+        scratch.root_best_nodes = move_nodes;
+      }
       best.outcome = child_result.outcome;
 
       best.principal_variation.clear();
@@ -1641,6 +1634,7 @@ alphabeta_minimax(Board& board, int depth, int alpha, int beta, SideToMove stm,
 
     // ACTUAL MOVE EVALUATION IN THE MAIN THREAD
     // recursive call to alphabeta_minimax happens inside evaluate_move()
+    const auto nodes_before_move = nodes;
     MoveEvaluationResult eval =
         evaluate_move(board, move, move_ctx, scratch, nodes, evaluator);
 
@@ -1651,7 +1645,8 @@ alphabeta_minimax(Board& board, int depth, int alpha, int beta, SideToMove stm,
       return eval.child;
     }
 
-    const bool cutoff_now = apply_result(move, eval.child, eval.score);
+    const bool cutoff_now = apply_result(move, eval.child, eval.score,
+                                         nodes - nodes_before_move);
 
     // Collect results from SMP if done // any, don't block
     if (split_point) {
@@ -1666,7 +1661,7 @@ alphabeta_minimax(Board& board, int depth, int alpha, int beta, SideToMove stm,
           }
           continue;
         }
-        apply_result(ready.move, ready.child, ready.score);
+        apply_result(ready.move, ready.child, ready.score, ready.nodes);
       }
     }
 
@@ -1687,7 +1682,7 @@ alphabeta_minimax(Board& board, int depth, int alpha, int beta, SideToMove stm,
         }
         continue;
       }
-      apply_result(ready.move, ready.child, ready.score);
+      apply_result(ready.move, ready.child, ready.score, ready.nodes);
     }
   }
 
@@ -1714,7 +1709,7 @@ alphabeta_minimax(Board& board, int depth, int alpha, int beta, SideToMove stm,
         }
         return forced.child;
       }
-      apply_result(move, forced.child, forced.score);
+      apply_result(move, forced.child, forced.score, 0);
       break;
     }
   }
@@ -1923,12 +1918,15 @@ SearchResult search_position(Board& board, SideToMove stm,
   bool stopped_by_soft_limit = false;
 
   int last_completed_score = 0;
+  int stable_depths = 0;
+  std::uint64_t previous_elapsed = 0;
+  double best_move_share = 0.0;
 
   // ITERATIVE DEEPENING LOOP
   // depth means remaining depth to search
   for (int current_depth = 1; current_depth <= params.depth; ++current_depth) {
-    if (scratch.time_manager && scratch.time_manager->soft_limit_reached()) {
-      stopped_by_soft_limit = true;
+    if (scratch.time_manager && scratch.time_manager->hard_limit_reached()) {
+      stopped_by_abort = true;
       break;
     }
     excluded_count = static_excluded_count;
@@ -1978,10 +1976,18 @@ SearchResult search_position(Board& board, SideToMove stm,
         // call the actual search function via alphabeta_minimax
         // this will recurse down the tree and return the result
         scratch.max_ply = start_ply;
+        scratch.root_best_nodes = 0;
+        const auto probe_start = nodes;
         result = alphabeta_minimax(
             board, current_depth, alpha, beta, stm, evaluator, scratch,
             start_ply, repetition_start, 0, is_pv, false, nodes, nullptr, nullptr,
             excluded_count ? excluded_moves.data() : nullptr, excluded_count);
+        if (pv_generated == 0) {
+          const auto probe_nodes = nodes - probe_start;
+          best_move_share = probe_nodes == 0 ? 0.0 :
+              static_cast<double>(scratch.root_best_nodes) /
+              static_cast<double>(probe_nodes);
+        }
         result.searched_depth = current_depth;
         const int seldepth = std::max(0, scratch.max_ply - start_ply + 1);
         result.selective_depth = std::max(current_depth, seldepth);
@@ -2119,9 +2125,20 @@ SearchResult search_position(Board& board, SideToMove stm,
       break;
     }
 
+    int score_change = 0;
     if (!result.aborted) {
       if (depth_best_set) {
         result = depth_best;
+      }
+      if (current_depth > 1 && scratch.time_manager) {
+        const auto& prev = last_completed_result.best_move;
+        const auto& next = result.best_move;
+        const bool same = prev.from == next.from && prev.to == next.to &&
+                          prev.promo_pc == next.promo_pc;
+        stable_depths = same ? stable_depths + 1 : 0;
+        score_change = stm == SideToMove::White
+                           ? result.score - last_completed_score
+                           : last_completed_score - result.score;
       }
       last_completed_result = result;
       last_completed_score = result.score;
@@ -2136,12 +2153,17 @@ SearchResult search_position(Board& board, SideToMove stm,
       params.info_callback(result);
     }
 
-    if (scratch.time_manager && scratch.time_manager->soft_limit_reached()) {
-      stopped_by_soft_limit = true;
-      break;
-    }
-
     last_completed_depth = current_depth;
+    if (scratch.time_manager) {
+      const auto elapsed = scratch.time_manager->elapsed_ms();
+      if (!scratch.time_manager->should_start_next(
+              elapsed, elapsed - previous_elapsed, stable_depths, score_change,
+              best_move_share)) {
+        stopped_by_soft_limit = true;
+        break;
+      }
+      previous_elapsed = elapsed;
+    }
   }
   if (history) {
     history->ply_count = base_ply;
