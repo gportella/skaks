@@ -60,7 +60,23 @@ int static_exchange_eval(const Board& board, const Move& move) {
     attackers |= get_xray_attackers(board, move.to, occupancy);
     attackers &= occupancy;
 
-    from_bb = get_smallest_attacker_from_mask(board, attackers, stm);
+    // Reject recaptures that expose the king. Keep the target occupied
+    // (a pinned piece can still slide along its pin) and exclude its
+    // original occupant from the surviving enemy sliders.
+    auto candidates = attackers;
+    const int king = board.king_positions[to_index(stm)];
+    const auto target = 1ULL << move.to;
+    while ((from_bb = get_smallest_attacker_from_mask(board, candidates, stm))) {
+      if (king < 0 || king >= 64 || from_bb == (1ULL << king)) {
+        break;
+      }
+      const auto remaining = occupancy & ~from_bb & ~target;
+      const auto enemy = board.occupancy[to_index(flip_side(stm))] & remaining;
+      if (!(get_xray_attackers(board, king, remaining | target) & enemy)) {
+        break;
+      }
+      candidates &= ~from_bb;
+    }
     stm = flip_side(stm);
   }
 

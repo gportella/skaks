@@ -92,6 +92,32 @@ TEST(StaticExchangeEval, AccountsForEnPassantAndTheOpenedFile) {
   EXPECT_EQ(chess::static_exchange_eval(defended, ep), 0);
 }
 
+TEST(StaticExchangeEval, SkipsPinnedPawnAndTriesOtherDefenders) {
+  const chess::Move capture{
+      static_cast<std::uint16_t>(chess::to_index(chess::Square::C4)),
+      static_cast<std::uint16_t>(chess::to_index(chess::Square::D5)),
+      chess::OccupancyType::wB, chess::OccupancyType::bP,
+      chess::OccupancyType::empty, 0};
+
+  // After Bxd5 the e6 pawn cannot leave the e-file, but Nxd5 is legal.
+  const auto pinned = parse_board("4k3/8/4p3/3p4/2B5/8/8/4R1K1 w - - 0 1");
+  const auto knight = parse_board("4k3/8/4pn2/3p4/2B5/8/8/4R1K1 w - - 0 1");
+  EXPECT_EQ(chess::static_exchange_eval(pinned, capture), 100);
+  EXPECT_EQ(chess::static_exchange_eval(knight, capture), -230);
+}
+
+TEST(StaticExchangeEval, AllowsRecaptureAlongPinRay) {
+  const chess::Move capture{
+      static_cast<std::uint16_t>(chess::to_index(chess::Square::D4)),
+      static_cast<std::uint16_t>(chess::to_index(chess::Square::E5)),
+      chess::OccupancyType::wQ, chess::OccupancyType::bP,
+      chess::OccupancyType::empty, 0};
+
+  // After Qxe5 the e6 rook can play Rxe5 while shielding its king.
+  const auto board = parse_board("4k3/8/4r3/4p3/3Q4/8/8/4R1K1 w - - 0 1");
+  EXPECT_LT(chess::static_exchange_eval(board, capture), 0);
+}
+
 TEST(StaticExchangeEval, RejectsAKingRecaptureOntoADefendedSquare) {
   const chess::Move capture{
       static_cast<std::uint16_t>(chess::to_index(chess::Square::A7)),
