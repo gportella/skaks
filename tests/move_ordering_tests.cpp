@@ -141,3 +141,34 @@ TEST(RankedMoves, SeeMatchesForRankedAndTranspositionCaptures) {
               chess::static_exchange_eval(board, move));
   }
 }
+
+TEST(MoveOrderingHistory, CutoffRewardsWinnerAndPenalizesSearchedQuiets) {
+  using namespace chess;
+  MoveOrderingTables tables;
+  const auto parent = make_quiet_move(Square::E2, Square::E4, OccupancyType::wP);
+  const auto winner = make_quiet_move(Square::E7, Square::E5, OccupancyType::bP);
+  const auto failed = make_quiet_move(Square::B8, Square::C6, OccupancyType::bN);
+  const std::array failures{encode_move(failed.from, failed.to, failed.moving_pc,
+                                      failed.captured_pc, failed.promo_pc, failed.flags)};
+  tables.record_cutoff(&parent, winner, 4, failures);
+  EXPECT_EQ(tables.history_score(winner), 16);
+  EXPECT_EQ(tables.history_score(failed), -16);
+  EXPECT_EQ(tables.continuation_score(parent, winner), 16);
+  EXPECT_EQ(tables.continuation_score(parent, failed), -16);
+  EXPECT_EQ(tables.counter_move(parent), encode_move(
+      winner.from, winner.to, winner.moving_pc, winner.captured_pc,
+      winner.promo_pc, winner.flags));
+  for (int i = 0; i < 1000; ++i) {
+    tables.record_cutoff(nullptr, winner, 16, failures);
+  }
+  EXPECT_LE(tables.history_score(winner), 16384);
+  EXPECT_GE(tables.history_score(failed), -16384);
+  EXPECT_EQ(tables.continuation_score(parent, winner), 16);
+  tables.reset();
+  auto capture = winner;
+  capture.captured_pc = OccupancyType::wP;
+  tables.record_cutoff(&parent, capture, 4, failures);
+  EXPECT_EQ(tables.history_score(winner), 0);
+  EXPECT_EQ(tables.history_score(failed), -16);
+  EXPECT_EQ(tables.counter_move(parent), 0u);
+}

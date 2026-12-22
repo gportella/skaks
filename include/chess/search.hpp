@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -66,6 +67,8 @@ struct SearchParameters {
   SearchLimits limits;
   TimeManager* time_manager = nullptr;
   std::atomic<bool>* abort_flag = nullptr;
+  // A zero tick count means the opponent is still on the clock.
+  const std::atomic<std::chrono::steady_clock::rep>* ponder_start = nullptr;
   std::function<void(const SearchResult&)> info_callback;
 };
 

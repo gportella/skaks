@@ -71,6 +71,8 @@ TEST(UciLoopTests, AdvertisesVersionAndThreadsOption) {
   const auto id = std::string("id name Skaks ") + std::string(kEngineVersion);
   EXPECT_NE(out.find(id + '\n'), std::string::npos);
   EXPECT_NE(out.find("option name Threads"), std::string::npos);
+  EXPECT_NE(out.find("option name Ponder type check default false"),
+            std::string::npos);
 }
 
 TEST(UciLoopTests, ThreadsOptionClampsToSupportedRange) {

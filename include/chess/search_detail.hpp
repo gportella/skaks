@@ -4,6 +4,16 @@
 
 namespace chess::search_detail {
 
+// Experimental slopes, in engine score units per additional ply.
+// Preserve the tuned shallow rules and cap the deep SEE allowance.
+inline constexpr int reverse_margin(int base, int depth, bool scale) {
+  return base + (scale && depth > 3 ? 40 * (depth - 3) : 0);
+}
+
+inline constexpr int capture_floor(int depth, bool scale) {
+  return scale && depth > 4 ? -25 * (depth >= 8 ? 4 : depth - 4) : 0;
+}
+
 bool should_retry_pvs(SideToMove stm, int child_score, int narrow_alpha,
                       int narrow_beta);
 

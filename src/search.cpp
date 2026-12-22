@@ -94,7 +94,29 @@ struct LazySmpThread;
 constexpr std::size_t kLazyWorkerStackSize = 16 * 1024 * 1024;
 #endif
 
+bool experiment_enabled(const char* name, bool default_enabled = false) {
+  const char* value = std::getenv(name);
+  return value ? value[0] == '1' && value[1] == '\0' : default_enabled;
+}
+
 struct SearchScratch {
+  bool protect_pv = experiment_enabled("SKAKS_TT_PV", true);
+  bool cutoff_only = experiment_enabled("SKAKS_TT_CUTOFF_ONLY", true);
+  bool stable_retry = experiment_enabled("SKAKS_STABLE_RETRY", true);
+  bool retrying = false;
+
+  TTScorePolicy tt_policy(bool is_pv) const {
+    if (protect_pv && is_pv) {
+      return TTScorePolicy::MoveOnly;
+    }
+    return cutoff_only || retrying ? TTScorePolicy::CutoffOnly
+                                   : TTScorePolicy::Tighten;
+  }
+
+  bool cutoff_history = experiment_enabled("SKAKS_CUTOFF_HISTORY");
+  bool trace_decisions = experiment_enabled("SKAKS_TRACE_DECISIONS");
+  bool scale_rfp = experiment_enabled("SKAKS_SCALE_RFP");
+  bool scale_see = experiment_enabled("SKAKS_SCALE_SEE");
   MoveHistory* history = nullptr;
   KillerTable* killers = nullptr;
   TranspositionTable* tt = nullptr;
@@ -110,6 +132,29 @@ struct SearchScratch {
   LazySmpThread* thread = nullptr;
   struct EvalCorrectionHistory* corr = nullptr;
 };
+
+// Only used by the single-threaded, fixed-depth offline decision audit.
+std::string trace_move(const Move& move) {
+  auto name = square_to_string(move.from) + square_to_string(move.to);
+  if (move.promo_pc != OccupancyType::empty) {
+    name += "-pnbrqkpnbrqk"[static_cast<unsigned>(move.promo_pc)];
+  }
+  return name;
+}
+
+// Replay sampled positions in a separate process to avoid perturbing the
+// live TT, correction history, or node budget. Use a single search thread.
+void sample_prune(const Board& board, int depth, int bound, const Move* move,
+                  std::uint64_t index) {
+  static const bool sample = experiment_enabled("SKAKS_SAMPLE_PRUNES");
+  if (!sample || index % 8 != 0 || is_mate_score(bound)) {
+    return;
+  }
+  std::cerr << "[prune-sample] " << depth << ' ' << bound << ' '
+            << (move ? square_to_string(move->from) + square_to_string(move->to)
+                     : "-")
+            << ' ' << board_to_fen(board) << '\n';
+}
 
 bool search_stats_print_enabled() {
   static bool initialized = false;
@@ -154,8 +199,9 @@ inline bool should_abort_due_to_time(SearchScratch& scratch,
 std::optional<int> search_quiescence(
     Board& board, int alpha, int beta, SideToMove stm,
     const EvaluatorFn& evaluator, SearchScratch& scratch, std::uint64_t& nodes,
-    TranspositionTable* tt, int ply) {
+    TranspositionTable* tt, int ply, bool is_pv) {
   QuiescenceBudget budget{};
+  budget.tt_policy = scratch.tt_policy(is_pv);
   budget.node_limit = scratch.use_nodes ? scratch.node_limit : 0;
   budget.context = &scratch;
   budget.stop_requested = [](void* context, std::uint64_t current_nodes) {
@@ -174,7 +220,6 @@ std::optional<int> search_quiescence(
 
 struct EvalCorrectionHistory {
   static constexpr std::size_t kCorrTableSize = 1 << 14;
-  std::array<int, MAX_PLY> static_eval_history{};
   std::array<std::array<int, kCorrTableSize>, 2> pawn_corr{};
   std::array<std::array<int, kCorrTableSize>, 2> nonpawn_corr{};
   std::array<std::array<int, 64>, 2> cont_corr{};
@@ -245,6 +290,13 @@ inline void update_correction_history(SearchScratch& scratch, SideToMove stm,
   }
 }
 
+// Corrected static evaluations from the active branch. A node may leave its
+// evaluation empty, and a null move starts a fresh comparison.
+struct AncestorEvaluations {
+  std::optional<int> parent;
+  std::optional<int> grandparent;
+};
+
 SearchResult
 alphabeta_minimax(Board& board, int depth, int alpha, int beta, SideToMove stm,
                   const EvaluatorFn& evaluator, SearchScratch& scratch, int ply,
@@ -252,7 +304,8 @@ alphabeta_minimax(Board& board, int depth, int alpha, int beta, SideToMove stm,
                   bool is_cut_node,
                   std::uint64_t& nodes, const Move* parent_move,
                   const Move* excluded_move, const uint32_t* excluded_root_moves,
-                  std::size_t excluded_root_count);
+                  std::size_t excluded_root_count,
+                  AncestorEvaluations ancestors);
 
 /**
  * @brief Shallow internal iterative deepening (IID) search.
@@ -265,7 +318,8 @@ bool run_internal_iterative_deepening(Board& board, SideToMove stm, int depth,
                                       const EvaluatorFn& evaluator,
                                       SearchScratch& scratch, int ply,
                                       int repetition_start, int ply_from_root,
-                                      std::uint64_t& nodes, Move& out_move) {
+                                      std::uint64_t& nodes, Move& out_move,
+                                      AncestorEvaluations ancestors) {
   if (depth < 3) {
     return false;
   }
@@ -274,7 +328,7 @@ bool run_internal_iterative_deepening(Board& board, SideToMove stm, int depth,
   SearchResult iid =
       alphabeta_minimax(board, iid_depth, -INF, INF, stm, evaluator, scratch,
                         ply, repetition_start, ply_from_root, false, false, nodes,
-                        nullptr, nullptr, nullptr, 0);
+                        nullptr, nullptr, nullptr, 0, ancestors);
   if (iid.aborted) {
     return false;
   }
@@ -331,6 +385,7 @@ struct MoveEvaluationContext {
   int repetition_start = 0;
   bool allow_pvs = true;
   const Move* parent_move = nullptr;
+  AncestorEvaluations child_ancestors;
 };
 
 struct MoveEvaluationResult {
@@ -452,11 +507,16 @@ MoveEvaluationResult evaluate_move(Board& board, const Move& move,
 
   auto run_search = [&](int depth_to_use, int a_val, int b_val,
                         bool pv_flag, bool expect_cutoff) -> SearchResult {
+    const auto before = nodes;
     SearchResult res = alphabeta_minimax(
         board, depth_to_use, a_val, b_val, flip_side(ctx.stm), evaluator,
         scratch, ctx.ply + 1, next_repetition_start, ctx.ply_from_root + 1,
         pv_flag, !pv_flag && b_val - a_val == 1 && expect_cutoff, nodes,
-        &move, nullptr, nullptr, 0);
+        &move, nullptr, nullptr, 0, ctx.child_ancestors);
+    // Inclusive cost: nested verifications can overlap.
+    if (reduction > 0 && depth_to_use == search_depth && search_stats_enabled()) {
+      search_stats().lmr_verify_nodes.fetch_add(nodes - before, std::memory_order_relaxed);
+    }
     res.score = normalize_mate_score(res.score, ctx.ply + 1);
     return res;
   };
@@ -559,6 +619,13 @@ MoveEvaluationResult evaluate_move(Board& board, const Move& move,
     }
   }
 
+  if (scratch.trace_decisions && ctx.ply_from_root <= 1) {
+    std::cerr << "[decision] " << ctx.ply_from_root << ' ' << ctx.depth << ' '
+              << (ctx.parent_move ? trace_move(*ctx.parent_move) : "-") << ' '
+              << trace_move(move) << " searched " << move_number << ' '
+              << reduction << ' ' << need_full_search << ' ' << child.score
+              << '\n';
+  }
   const int score = child.score;
 
   undo_move(board, undo);
@@ -633,6 +700,7 @@ struct LazySmpSplitPoint {
 };
 
 struct LazySmpTask {
+  bool retrying = false;
   std::shared_ptr<LazySmpSplitPoint> split_point;
   Board board;
   MoveHistory history;
@@ -723,6 +791,7 @@ void execute_lazy_task(LazySmpTask& task, LazySmpThread& thread) {
   thread.nnue_adapter->reset(task.board);
 
   SearchScratch scratch{};
+  scratch.retrying = task.retrying;
   scratch.history = task.has_history ? &task.history : nullptr;
   scratch.killers = task.has_killers ? &task.killers : nullptr;
   scratch.tt = ctx->tt;
@@ -843,7 +912,8 @@ alphabeta_minimax(Board& board, int depth, int alpha, int beta, SideToMove stm,
                   bool is_cut_node,
                   std::uint64_t& nodes, const Move* parent_move,
                   const Move* excluded_move, const uint32_t* excluded_root_moves,
-                  std::size_t excluded_root_count) {
+                  std::size_t excluded_root_count,
+                  AncestorEvaluations ancestors) {
   if (scratch.use_nodes && scratch.node_limit > 0 &&
       nodes >= scratch.node_limit) {
     if (scratch.abort_requested) {
@@ -954,47 +1024,21 @@ alphabeta_minimax(Board& board, int depth, int alpha, int beta, SideToMove stm,
         cached_entry.flag == (stm == SideToMove::White
                                   ? TranspositionFlag::LowerBound
                                   : TranspositionFlag::UpperBound);
-    if (cached_entry.depth >= depth) {
-      switch (cached_entry.flag) {
-      case TranspositionFlag::Exact: {
-        SearchResult tt_result{};
-        tt_result.score = cached_score;
-        tt_result.best_move = cached_entry.best_move;
-        tt_result.outcome = SearchResult::Outcome::InProgress;
-        if (tt_result.best_move.moving_pc != OccupancyType::empty) {
-          tt_result.principal_variation.clear();
-          tt_result.principal_variation.push_back(tt_result.best_move);
-          tt_result.pv_length = 1;
-        }
-        if (search_stats_enabled()) {
-          search_stats().tt_cutoffs.fetch_add(1, std::memory_order_relaxed);
-        }
-        return tt_result;
+    if (cached_entry.depth >= depth &&
+        apply_tt_score(scratch.tt_policy(is_pv), cached_entry.flag,
+                       cached_score, alpha, beta)) {
+      SearchResult tt_result{};
+      tt_result.score = cached_score;
+      tt_result.best_move = cached_entry.best_move;
+      tt_result.outcome = SearchResult::Outcome::InProgress;
+      if (tt_result.best_move.moving_pc != OccupancyType::empty) {
+        tt_result.principal_variation.push_back(tt_result.best_move);
+        tt_result.pv_length = 1;
       }
-      case TranspositionFlag::LowerBound:
-        alpha = std::max(alpha, cached_score);
-        break;
-      case TranspositionFlag::UpperBound:
-        beta = std::min(beta, cached_score);
-        break;
-      case TranspositionFlag::None:
-        break;
+      if (search_stats_enabled()) {
+        search_stats().tt_cutoffs.fetch_add(1, std::memory_order_relaxed);
       }
-      if (alpha >= beta) {
-        SearchResult tt_cutoff{};
-        tt_cutoff.score = cached_score;
-        tt_cutoff.best_move = cached_entry.best_move;
-        tt_cutoff.outcome = SearchResult::Outcome::InProgress;
-        if (tt_cutoff.best_move.moving_pc != OccupancyType::empty) {
-          tt_cutoff.principal_variation.clear();
-          tt_cutoff.principal_variation.push_back(tt_cutoff.best_move);
-          tt_cutoff.pv_length = 1;
-        }
-        if (search_stats_enabled()) {
-          search_stats().tt_cutoffs.fetch_add(1, std::memory_order_relaxed);
-        }
-        return tt_cutoff;
-      }
+      return tt_result;
     }
     if (cached_entry.best_move.moving_pc != OccupancyType::empty) {
       has_cached_move = true;
@@ -1008,7 +1052,7 @@ alphabeta_minimax(Board& board, int depth, int alpha, int beta, SideToMove stm,
     Move iid_move{};
     if (run_internal_iterative_deepening(board, stm, depth, evaluator, scratch,
                                          ply, repetition_start, ply_from_root,
-                                         nodes, iid_move)) {
+                                         nodes, iid_move, ancestors)) {
       has_cached_move = true;
       cached_move = iid_move;
     }
@@ -1044,7 +1088,7 @@ alphabeta_minimax(Board& board, int depth, int alpha, int beta, SideToMove stm,
     SearchResult singular = alphabeta_minimax(
         board, singular_depth, singular_alpha, singular_beta, stm, evaluator,
         scratch, ply, repetition_start, ply_from_root, false, false, nodes, parent_move,
-        &cached_move, nullptr, 0);
+        &cached_move, nullptr, 0, ancestors);
     if (singular.aborted) {
       return singular;
     }
@@ -1087,7 +1131,7 @@ alphabeta_minimax(Board& board, int depth, int alpha, int beta, SideToMove stm,
   if (depth == 0 && !restricted_search) {
 
     const auto qs_raw = search_quiescence(board, alpha, beta, stm, evaluator,
-                                          scratch, nodes, tt, ply);
+                                          scratch, nodes, tt, ply, is_pv);
     if (!qs_raw) {
       return make_aborted_result();
     }
@@ -1128,25 +1172,25 @@ alphabeta_minimax(Board& board, int depth, int alpha, int beta, SideToMove stm,
   // reverse futility pruning: early cutoff in non-PV, non-check nodes
   if (!restricted_search && !is_pv && depth >= 3 && depth <= 8 && !in_check) {
     ensure_static_eval();
-    const int margin_idx = std::min(depth, 3);
-    const int margin =
-        sparams.futility_margins[static_cast<std::size_t>(margin_idx)];
-    if (stm == SideToMove::White) {
-      if (static_eval_corrected - margin >= beta) {
-        SearchResult prune{};
-        prune.score = static_eval_corrected;
-        prune.outcome = SearchResult::Outcome::InProgress;
-        prune.pv_length = 0;
-        return prune;
+    const int base_margin = sparams.futility_margins[3];
+    const int margin = search_detail::reverse_margin(base_margin, depth, scratch.scale_rfp);
+    const int surplus = stm == SideToMove::White ? static_eval_corrected - beta
+                                                 : alpha - static_eval_corrected;
+    if (surplus >= margin) {
+      if (search_stats_enabled()) {
+        auto& stats = search_stats();
+        stats.rfp_cutoffs.fetch_add(1, std::memory_order_relaxed);
+        if (surplus < search_detail::reverse_margin(base_margin, depth, true)) {
+          const auto index = stats.rfp_changed.fetch_add(1, std::memory_order_relaxed);
+          sample_prune(board, depth, stm == SideToMove::White ? beta : alpha,
+                       nullptr, index);
+        }
       }
-    } else {
-      if (static_eval_corrected + margin <= alpha) {
-        SearchResult prune{};
-        prune.score = static_eval_corrected;
-        prune.outcome = SearchResult::Outcome::InProgress;
-        prune.pv_length = 0;
-        return prune;
-      }
+      SearchResult prune{};
+      prune.score = static_eval_corrected;
+      prune.outcome = SearchResult::Outcome::InProgress;
+      prune.pv_length = 0;
+      return prune;
     }
   }
 
@@ -1177,7 +1221,8 @@ alphabeta_minimax(Board& board, int depth, int alpha, int beta, SideToMove stm,
       SearchResult null_result = alphabeta_minimax(
           board, std::max(0, depth - 1 - null_move_reduction), alpha, beta,
           flip_side(stm), evaluator, scratch, ply + 1, repetition_start,
-          ply_from_root + 1, false, false, nodes, nullptr, nullptr, nullptr, 0);
+          ply_from_root + 1, false, false, nodes, nullptr, nullptr, nullptr, 0,
+          {});
       undo_null_move(board, undo_null);
       scratch.nnue_adapter->pop_null();
       if (null_result.aborted) {
@@ -1216,7 +1261,7 @@ alphabeta_minimax(Board& board, int depth, int alpha, int beta, SideToMove stm,
     }
     if (do_razor) {
       const auto qs_raw = search_quiescence(board, alpha, beta, stm, evaluator,
-                                            scratch, nodes, tt, ply);
+                                            scratch, nodes, tt, ply, is_pv);
       if (!qs_raw) {
         return make_aborted_result();
       }
@@ -1344,7 +1389,8 @@ alphabeta_minimax(Board& board, int depth, int alpha, int beta, SideToMove stm,
         SearchResult probcut = alphabeta_minimax(
             board, probcut_depth, alpha_pc, beta_pc, flip_side(stm), evaluator,
             scratch, ply + 1, next_repetition_start, ply_from_root + 1, false,
-            false, nodes, &move, nullptr, nullptr, 0);
+            false, nodes, &move, nullptr, nullptr, 0,
+            {static_eval_corrected, ancestors.parent});
         scratch.nnue_adapter->pop_move();
         undo_move(board, undo);
         if (probcut.aborted) {
@@ -1390,6 +1436,13 @@ alphabeta_minimax(Board& board, int depth, int alpha, int beta, SideToMove stm,
                            history_matrix, ply, counter_code,
                            scratch.ordering.continuation_table(), parent_move);
 
+  if (scratch.trace_decisions && ply_from_root == 0 && !restricted_search) {
+    std::cerr << "[root-order] " << depth;
+    for (uint16_t i = 0; i < move_count; ++i) {
+      std::cerr << ' ' << trace_move(decode_move(ranked_moves[i]));
+    }
+    std::cerr << '\n';
+  }
   // MAIN SEARCH LOOP, after move generation and scoring
   SearchResult best{};
   best.score = (stm == SideToMove::White) ? -INF : INF;
@@ -1399,17 +1452,13 @@ alphabeta_minimax(Board& board, int depth, int alpha, int beta, SideToMove stm,
   const bool parent_in_check = in_check;
   int moves_tried = 0;
 
-  bool is_improving = false;
-  if (static_eval_ready && ply < MAX_PLY && scratch.corr) {
-    scratch.corr->static_eval_history[static_cast<std::size_t>(ply)] =
-        static_eval_corrected;
-    if (ply >= 2) {
-      const int prev =
-          scratch.corr->static_eval_history[static_cast<std::size_t>(ply - 2)];
-      is_improving = (stm == SideToMove::White) ? (static_eval_corrected > prev)
-                                                : (static_eval_corrected < prev);
-    }
-  }
+  const std::optional<int> current_eval =
+      static_eval_ready && !in_check ? std::optional<int>{static_eval_corrected}
+                                     : std::nullopt;
+  const bool is_improving =
+      current_eval && ancestors.grandparent &&
+      ((stm == SideToMove::White) ? *current_eval > *ancestors.grandparent
+                                 : *current_eval < *ancestors.grandparent);
 
   // Prepare move evaluation context for SMP tasks and main loop
   MoveEvaluationContext move_ctx{};
@@ -1423,6 +1472,7 @@ alphabeta_minimax(Board& board, int depth, int alpha, int beta, SideToMove stm,
   move_ctx.parent_in_check = parent_in_check;
   move_ctx.parent_move = parent_move;
   move_ctx.is_improving = is_improving;
+  move_ctx.child_ancestors = {current_eval, ancestors.parent};
   move_ctx.allow_pvs = true;
 
   LazySmpThread* smp_thread = scratch.thread ? scratch.thread : tls_lazy_thread;
@@ -1433,6 +1483,9 @@ alphabeta_minimax(Board& board, int depth, int alpha, int beta, SideToMove stm,
   LazySmpSplitPoint* split_raw = nullptr;
   // done setting up SMP split point and tasks
 
+  // RankedMoves owns its keys now. Reuse the generation buffer for quiet
+  // moves that actually completed before the cutoff (including SMP results).
+  std::size_t failed_count = 0;
   bool cutoff_triggered = false;
   bool any_move_searched = false;
 
@@ -1444,6 +1497,7 @@ alphabeta_minimax(Board& board, int depth, int alpha, int beta, SideToMove stm,
     if (cutoff_triggered) {
       return true;
     }
+    const bool first_result = !any_move_searched;
     any_move_searched = true;
 
     const bool quiet_like = (current_move.captured_pc == OccupancyType::empty) &&
@@ -1469,10 +1523,12 @@ alphabeta_minimax(Board& board, int depth, int alpha, int beta, SideToMove stm,
                                       child_result.principal_variation.begin(),
                                       child_result.principal_variation.end());
       best.pv_length = static_cast<int>(best.principal_variation.size());
-      update_history(scratch, current_move, depth, true);
-      record_counter(scratch, parent_move, current_move);
-      record_continuation(scratch, parent_move, current_move, depth, true);
-    } else {
+      if (!scratch.cutoff_history) {
+        update_history(scratch, current_move, depth, true);
+        record_counter(scratch, parent_move, current_move);
+        record_continuation(scratch, parent_move, current_move, depth, true);
+      }
+    } else if (!scratch.cutoff_history) {
       const bool fail_low = (stm == SideToMove::White)
                                 ? (score_value <= alpha_base)
                                 : (score_value >= beta_base);
@@ -1495,6 +1551,34 @@ alphabeta_minimax(Board& board, int depth, int alpha, int beta, SideToMove stm,
       cutoff_now = beta <= alpha;
     }
 
+    if (scratch.cutoff_history && !restricted_search) {
+      if (cutoff_now) {
+        scratch.ordering.record_cutoff(parent_move, current_move, depth,
+                                       std::span(moves).first(failed_count));
+      } else if (is_quiet_move(current_move)) {
+        moves[failed_count++] = encode_move(
+            current_move.from, current_move.to, current_move.moving_pc,
+            current_move.captured_pc, current_move.promo_pc, current_move.flags);
+      }
+    }
+    // A split can return out of order. Count only serial, ordinary non-PV nodes.
+    if (!is_pv && !restricted_search && !split_raw && search_stats_enabled()) {
+      auto& stats = search_stats();
+      if (cutoff_now) {
+        stats.move_cutoffs.fetch_add(1, std::memory_order_relaxed);
+        if (first_result) {
+          stats.first_cutoffs.fetch_add(1, std::memory_order_relaxed);
+        }
+      }
+      if (tt_hit && tt_code != 0 &&
+          current_move.from == cached_move.from && current_move.to == cached_move.to &&
+          current_move.promo_pc == cached_move.promo_pc) {
+        stats.tt_moves_searched.fetch_add(1, std::memory_order_relaxed);
+        if (cutoff_now) {
+          stats.tt_move_cutoffs.fetch_add(1, std::memory_order_relaxed);
+        }
+      }
+    }
     if (cutoff_now) {
       cutoff_triggered = true;
       if (quiet_like) {
@@ -1515,6 +1599,13 @@ alphabeta_minimax(Board& board, int depth, int alpha, int beta, SideToMove stm,
     const bool is_promo = move.promo_pc != OccupancyType::empty;
     const bool quiet_like = !is_capture && !is_promo;
 
+    auto trace_skip = [&](const char* reason) {
+      if (scratch.trace_decisions && ply_from_root <= 1) {
+        std::cerr << "[decision] " << ply_from_root << ' ' << depth << ' '
+                  << (parent_move ? trace_move(*parent_move) : "-") << ' '
+                  << trace_move(move) << ' ' << reason << ' ' << i + 1 << '\n';
+      }
+    };
     const int move_number = moves_tried + 1;
     int child_depth_lmp = depth - 1;
     // LATE MOVE PRUNING, avoid searching very late quiet moves
@@ -1539,6 +1630,7 @@ alphabeta_minimax(Board& board, int depth, int alpha, int beta, SideToMove stm,
         if (search_stats_enabled()) {
           search_stats().lmp_prunes.fetch_add(1, std::memory_order_relaxed);
         }
+        trace_skip("lmp");
         continue;
       }
     }
@@ -1547,7 +1639,7 @@ alphabeta_minimax(Board& board, int depth, int alpha, int beta, SideToMove stm,
     if (is_capture && !is_pv && !parent_in_check &&
         (!has_cached_move || move_code != tt_code)) {
       const int see = ranked_moves.capture_see(board, i);
-      int see_threshold = 0;
+      int see_threshold = search_detail::capture_floor(depth, scratch.scale_see);
       if (depth <= 4) {
         const int captured_value = piece_material_magnitude(move.captured_pc);
         if (captured_value > 0 &&
@@ -1557,8 +1649,15 @@ alphabeta_minimax(Board& board, int depth, int alpha, int beta, SideToMove stm,
       }
       if (see < see_threshold) {
         if (search_stats_enabled()) {
-          search_stats().see_prunes.fetch_add(1, std::memory_order_relaxed);
+          auto& stats = search_stats();
+          stats.see_prunes.fetch_add(1, std::memory_order_relaxed);
+          if (!is_promo && depth > 4 && see >= search_detail::capture_floor(depth, true)) {
+            const auto index = stats.see_changed.fetch_add(1, std::memory_order_relaxed);
+            sample_prune(board, depth, stm == SideToMove::White ? beta : alpha,
+                         &move, index);
+          }
         }
+        trace_skip("see");
         continue;
       }
     }
@@ -1576,6 +1675,7 @@ alphabeta_minimax(Board& board, int depth, int alpha, int beta, SideToMove stm,
         if (search_stats_enabled()) {
           search_stats().futility_prunes.fetch_add(1, std::memory_order_relaxed);
         }
+        trace_skip("futility");
         continue;
       }
     }
@@ -1602,6 +1702,7 @@ alphabeta_minimax(Board& board, int depth, int alpha, int beta, SideToMove stm,
       }
 
       auto task = std::make_unique<LazySmpTask>();
+      task->retrying = scratch.retrying;
       task->split_point = split_point;
       task->board = board;
       task->move = move;
@@ -1971,6 +2072,10 @@ SearchResult search_position(Board& board, SideToMove stm,
       bool iteration_fail_low = false;
       bool iteration_fail_high = false;
       while (true) {
+        // Preserve the caller's window through a retry, even after the
+        // attempt counter resets for a full-window search.
+        scratch.retrying = scratch.stable_retry &&
+                           (iteration_fail_low || iteration_fail_high);
         ++attempts;
         const bool is_pv = true;
         // call the actual search function via alphabeta_minimax
@@ -1981,9 +2086,15 @@ SearchResult search_position(Board& board, SideToMove stm,
         result = alphabeta_minimax(
             board, current_depth, alpha, beta, stm, evaluator, scratch,
             start_ply, repetition_start, 0, is_pv, false, nodes, nullptr, nullptr,
-            excluded_count ? excluded_moves.data() : nullptr, excluded_count);
+            excluded_count ? excluded_moves.data() : nullptr, excluded_count,
+            {});
         if (pv_generated == 0) {
           const auto probe_nodes = nodes - probe_start;
+          if (search_stats_enabled() && !result.aborted) {
+            auto& stats = search_stats();
+            stats.root_probe_nodes.fetch_add(probe_nodes, std::memory_order_relaxed);
+            stats.root_winner_nodes.fetch_add(scratch.root_best_nodes, std::memory_order_relaxed);
+          }
           best_move_share = probe_nodes == 0 ? 0.0 :
               static_cast<double>(scratch.root_best_nodes) /
               static_cast<double>(probe_nodes);
@@ -2025,7 +2136,9 @@ SearchResult search_position(Board& board, SideToMove stm,
           } else {
             window = std::min(window * 2, sparams.aspiration_window_max);
             alpha = std::max(result.score - window, -MATE_BOUND);
-            beta = std::min(result.score + window, MATE_BOUND);
+            if (!scratch.stable_retry) {
+              beta = std::min(result.score + window, MATE_BOUND);
+            }
             continue;
           }
         }
@@ -2055,7 +2168,9 @@ SearchResult search_position(Board& board, SideToMove stm,
             beta = INF;
           } else {
             window = std::min(window * 2, sparams.aspiration_window_max);
-            alpha = std::max(result.score - window, -MATE_BOUND);
+            if (!scratch.stable_retry) {
+              alpha = std::max(result.score - window, -MATE_BOUND);
+            }
             beta = std::min(result.score + window, MATE_BOUND);
             continue;
           }
@@ -2232,6 +2347,16 @@ SearchResult search_position(Board& board, SideToMove stm,
     const auto null_attempts =
         stats.null_move_attempts.load(std::memory_order_relaxed);
     std::cerr << "[search-stats] q_nodes=" << q_nodes
+              << " move_cutoffs=" << stats.move_cutoffs.load(std::memory_order_relaxed)
+              << " first_cutoffs=" << stats.first_cutoffs.load(std::memory_order_relaxed)
+              << " tt_moves_searched=" << stats.tt_moves_searched.load(std::memory_order_relaxed)
+              << " tt_move_cutoffs=" << stats.tt_move_cutoffs.load(std::memory_order_relaxed)
+              << " rfp_cutoffs=" << stats.rfp_cutoffs.load(std::memory_order_relaxed)
+              << " rfp_changed=" << stats.rfp_changed.load(std::memory_order_relaxed)
+              << " see_changed=" << stats.see_changed.load(std::memory_order_relaxed)
+              << " root_probe_nodes=" << stats.root_probe_nodes.load(std::memory_order_relaxed)
+              << " root_winner_nodes=" << stats.root_winner_nodes.load(std::memory_order_relaxed)
+              << " lmr_verify_nodes=" << stats.lmr_verify_nodes.load(std::memory_order_relaxed)
               << " q_stand_pat_cutoffs=" << q_stand_pat
               << " q_zero_gain_skips=" << q_zero_gain
               << " q_delta_prunes=" << q_delta

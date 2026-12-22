@@ -155,6 +155,38 @@ void MoveOrderingTables::reset() {
   counter_.clear();
 }
 
+// Experimental signed gravity updates. Keep the existing depth-squared
+// scale at small depths and damp repeated evidence near the bounds.
+void MoveOrderingTables::record_cutoff(const Move* parent, const Move& winner,
+                                       int depth, std::span<const uint32_t> failed_quiets) {
+  if (depth <= 0) {
+    return;
+  }
+  constexpr int limit = 16384;
+  const int d = std::min(depth, 128);
+  const int magnitude = d * d;
+  auto learn = [&](const Move& move, int bonus) {
+    if (!is_quiet_move(move)) {
+      return;
+    }
+    auto adjust = [&](int& value) {
+      value += bonus - value * magnitude / limit;
+    };
+    adjust(history_.entries_[move.from][move.to]);
+    if (parent && parent->moving_pc != OccupancyType::empty) {
+      const auto piece = static_cast<std::size_t>(parent->moving_pc);
+      adjust(continuation_.entries_[piece][parent->to][move.to]);
+    }
+  };
+  for (const auto code : failed_quiets) {
+    learn(decode_move(code), -magnitude);
+  }
+  learn(winner, magnitude);
+  if (parent && is_quiet_move(winner)) {
+    counter_.store(*parent, winner);
+  }
+}
+
 void MoveOrderingTables::record_history(const Move& move, int depth,
                                         bool success) {
   history_.update(move, depth, success);

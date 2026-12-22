@@ -121,21 +121,7 @@ std::optional<int> quiescence_impl(
       }
 
       const int tscore = TranspositionTable::decode_score(e.score, ply);
-      if (e.flag == TranspositionFlag::Exact) {
-        if (search_stats_enabled()) {
-          search_stats().tt_cutoffs.fetch_add(1, std::memory_order_relaxed);
-        }
-        return tscore;
-      } else if (e.flag == TranspositionFlag::LowerBound) {
-        if (tscore >= beta)
-          return tscore;
-        alpha = std::max(alpha, tscore);
-      } else if (e.flag == TranspositionFlag::UpperBound) {
-        if (tscore <= alpha)
-          return tscore;
-        beta = std::min(beta, tscore);
-      }
-      if (alpha >= beta) {
+      if (apply_tt_score(budget.tt_policy, e.flag, tscore, alpha, beta)) {
         if (search_stats_enabled()) {
           search_stats().tt_cutoffs.fetch_add(1, std::memory_order_relaxed);
         }
@@ -148,9 +134,9 @@ std::optional<int> quiescence_impl(
   const int alpha_origin = alpha;
   const int beta_origin = beta;
   const bool in_check = is_check(board, stm);
-  const int stand_eval =
-      evaluator(static_cast<const Board&>(board), nnue_adapter);
-  const int stand_pat = stand_eval;
+  // While in check, the score comes entirely from searching legal evasions.
+  const int stand_pat =
+      in_check ? 0 : evaluator(static_cast<const Board&>(board), nnue_adapter);
   const bool maximizing = (stm == SideToMove::White);
 
   // Stand-pat evaluation and immediate cutoff if safe (not in check)

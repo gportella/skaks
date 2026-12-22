@@ -576,6 +576,7 @@ private:
 struct AsyncSearchState {
   UciSearchWorker worker;
   std::atomic<bool> abort_flag{false};
+  std::atomic<std::chrono::steady_clock::rep> ponder_start{0};
   std::mutex mutex;
   bool active = false;
   bool pondering = false;
@@ -859,7 +860,7 @@ void run_uci_loop(Engine& engine, int default_depth,
   engine.reset_history(board);
 
   auto search_state = std::make_shared<AsyncSearchState>();
-  bool ponder_enabled = true;
+  bool ponder_enabled = false;
   constexpr int kMinThreads = 1;
   constexpr int kMinHashMB = 1;
   constexpr int kMaxHashMB = 65536;
@@ -891,9 +892,38 @@ void run_uci_loop(Engine& engine, int default_depth,
     search_state->abort_flag.store(false, std::memory_order_relaxed);
   };
 
+  // Once the worker has published a held ponder result, the command loop
+  // owns its delivery. A hit during an active search starts the turn clock.
+  auto release_ponder = [&]() {
+    std::unique_ptr<SearchResult> result;
+    std::unique_ptr<Board> result_board;
+    {
+      std::lock_guard<std::mutex> lock(search_state->mutex);
+      if (!search_state->pondering) {
+        return;
+      }
+      search_state->ponder_start.store(
+          std::chrono::steady_clock::now().time_since_epoch().count(),
+          std::memory_order_relaxed);
+      search_state->pondering = false;
+      if (search_state->result_ready) {
+        result = std::move(search_state->result);
+        result_board = std::move(search_state->board);
+        search_state->result_ready = false;
+      }
+    }
+    if (result && result_board) {
+      emit_search_result(*result_board, *result, search_state->root_ply);
+    }
+  };
+
   auto start_search = [&](SearchParameters params, bool ponder) {
     stop_search(true);
     params.abort_flag = &search_state->abort_flag;
+    if (ponder) {
+      search_state->ponder_start.store(0, std::memory_order_relaxed);
+      params.ponder_start = &search_state->ponder_start;
+    }
     const int root_ply = std::max(0, engine.history().ply_count - 1);
     {
       std::lock_guard<std::mutex> lock(search_state->mutex);
@@ -935,13 +965,12 @@ void run_uci_loop(Engine& engine, int default_depth,
             std::lock_guard<std::mutex> lock(state_ptr->mutex);
             state_ptr->result = std::make_unique<SearchResult>(res);
             state_ptr->active = false;
-            if (res.aborted) {
+            if (state_ptr->pondering) {
+              state_ptr->result_ready = true;
+              deliver_now = false; // wait for ponderhit or stop
+            } else if (res.aborted) {
               state_ptr->result_ready = false;
               state_ptr->board.reset();
-              state_ptr->pondering = false;
-            } else if (state_ptr->pondering) {
-              state_ptr->result_ready = true;
-              deliver_now = false; // wait for ponderhit
             } else {
               board_for_output = std::move(state_ptr->board);
               state_ptr->result_ready = false;
@@ -986,8 +1015,8 @@ void run_uci_loop(Engine& engine, int default_depth,
       log_uci("out", "id author G Portella -- NNUE by Stockfish developers");
       std::cout << "id author G Portella -- NNUE by Stockfish developers"
                 << '\n';
-      log_uci("out", "option name Ponder type check default true");
-      std::cout << "option name Ponder type check default true" << '\n';
+      log_uci("out", "option name Ponder type check default false");
+      std::cout << "option name Ponder type check default false" << '\n';
       {
         std::ostringstream threads_line;
         threads_line << "option name Threads type spin default " << thread_count
@@ -1085,7 +1114,7 @@ void run_uci_loop(Engine& engine, int default_depth,
         g_info_depth_cap.store(0, std::memory_order_relaxed);
       }
       std::optional<uint32_t> book_move;
-      if (opening_book != nullptr) {
+      if (opening_book != nullptr && !(go_params.ponder && ponder_enabled)) {
         book_move = polyglot::choose_move(
             *opening_book, board, use_weighted_book,
             static_cast<uint64_t>(
@@ -1118,7 +1147,11 @@ void run_uci_loop(Engine& engine, int default_depth,
       stop_search(true);
       break;
     } else if (keyword == "stop") {
-      stop_search(true);
+      search_state->abort_flag.store(true, std::memory_order_relaxed);
+      join_worker();
+      release_ponder();
+      reset_state(true);
+      search_state->abort_flag.store(false, std::memory_order_relaxed);
     } else if (keyword == "setoption") {
       std::string remainder;
       std::getline(cmd, remainder);
@@ -1260,23 +1293,7 @@ void run_uci_loop(Engine& engine, int default_depth,
       std::cout << oss2.str() << '\n';
       std::cout.flush();
     } else if (keyword == "ponderhit") {
-      std::unique_ptr<SearchResult> ready_result;
-      std::unique_ptr<Board> ready_board;
-      {
-        std::lock_guard<std::mutex> lock(search_state->mutex);
-        if (search_state->pondering && search_state->result_ready &&
-            search_state->result && search_state->board) {
-          ready_result = std::move(search_state->result);
-          ready_board = std::move(search_state->board);
-          search_state->result_ready = false;
-          search_state->pondering = false;
-        } else {
-          search_state->pondering = false;
-        }
-      }
-      if (ready_result && ready_board) {
-        emit_search_result(*ready_board, *ready_result, search_state->root_ply);
-      }
+      release_ponder();
     }
   }
 

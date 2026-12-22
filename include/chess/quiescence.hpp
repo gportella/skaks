@@ -16,6 +16,7 @@ struct QuiescenceBudget {
   std::uint64_t node_limit = 0;
   bool (*stop_requested)(void* context, std::uint64_t nodes) = nullptr;
   void* context = nullptr;
+  TTScorePolicy tt_policy = TTScorePolicy::Tighten;
 };
 
 [[nodiscard]] std::optional<int> quiescence(

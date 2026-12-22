@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstdint>
+#include <span>
 
 namespace chess {
 
@@ -32,6 +33,7 @@ public:
   void maybe_decay();
 
 private:
+  friend class MoveOrderingTables;
   void apply_delta(const Move& move, int delta);
   Matrix entries_{};
   int max_value_ = 0;
@@ -50,6 +52,7 @@ public:
   void maybe_decay();
 
 private:
+  friend class MoveOrderingTables;
   void apply_delta(const Move& parent_move, const Move& move, int delta);
   Table entries_{};
   int max_value_ = 0;
@@ -72,6 +75,8 @@ private:
 class MoveOrderingTables {
 public:
   void reset();
+  void record_cutoff(const Move* parent, const Move& winner, int depth,
+                     std::span<const uint32_t> failed_quiets);
   void record_history(const Move& move, int depth, bool success);
   int history_score(const Move& move) const;
   const HistoryTable::Matrix* history_matrix() const;

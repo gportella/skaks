@@ -7,7 +7,6 @@
 #include "chess/scoring_rules.hpp"
 #include "chess/search_stats.hpp"
 #include "chess/time_manager.hpp"
-#include "evaluate.h"
 #include "probe.h"
 
 #include <algorithm>
@@ -49,9 +48,9 @@ SearchResult Engine::search(Board& board, const SearchParameters& params) {
 void Engine::init_nnue() {
   const char* big_env = std::getenv("SKAKS_NNUE_BIG");
   const char* small_env = std::getenv("SKAKS_NNUE_SMALL");
-  const char* big = (big_env && *big_env) ? big_env : EvalFileDefaultNameBig;
+  const char* big = (big_env && *big_env) ? big_env : "";
   const char* small =
-      (small_env && *small_env) ? small_env : EvalFileDefaultNameSmall;
+      (small_env && *small_env) ? small_env : "";
   Stockfish::Probe::init(big, small);
 }
 
@@ -137,7 +136,7 @@ SearchResult Engine::SearchSession::run(const SearchParameters& params) {
   SearchParameters work_params = params;
   if (work_params.limits.use_time) {
     time_manager.configure(board.side_to_move, work_params.limits);
-    time_manager.start();
+    time_manager.start(work_params.ponder_start);
     if (time_manager.enabled()) {
       work_params.time_manager = &time_manager;
     }

@@ -79,6 +79,7 @@ TimeManager::TimeManager() = default;
 void TimeManager::configure(SideToMove stm, const SearchLimits& limits) {
   enabled_ = limits.use_time;
   running_ = false;
+  ponder_start_ = nullptr;
   soft_limit_ms_ = 0;
   hard_limit_ms_ = 0;
   fixed_time_ = limits.per_move;
@@ -213,7 +214,9 @@ bool TimeManager::should_start_next(std::uint64_t elapsed,
          (spent < target * 0.6 || iteration_ms < hard_limit_ms_ - elapsed);
 }
 
-void TimeManager::start() {
+void TimeManager::start(
+    const std::atomic<std::chrono::steady_clock::rep>* ponder_start) {
+  ponder_start_ = ponder_start;
   if (!enabled_) {
     running_ = false;
     return;
@@ -226,9 +229,17 @@ std::uint64_t TimeManager::elapsed_ms() const {
   if (!running_) {
     return 0;
   }
-  const auto now = std::chrono::steady_clock::now();
-  const auto delta =
-      std::chrono::duration_cast<std::chrono::milliseconds>(now - start_point_);
+  auto start = start_point_;
+  if (ponder_start_) {
+    const auto ticks = ponder_start_->load(std::memory_order_relaxed);
+    if (ticks == 0) {
+      return 0;
+    }
+    start = std::chrono::steady_clock::time_point(
+        std::chrono::steady_clock::duration(ticks));
+  }
+  const auto delta = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now() - start);
   return static_cast<std::uint64_t>(delta.count());
 }
 

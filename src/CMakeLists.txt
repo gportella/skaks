@@ -11,7 +11,6 @@ add_library(chess_engine_core STATIC
   cli.cpp
   magic_bitboards.cpp
   move_picker.cpp
-  nnue_sf.cpp
   moves.cpp
   move_ordering.cpp
   pins.cpp
@@ -42,55 +41,7 @@ set_source_files_properties(
     HEADER_FILE_ONLY TRUE
 )
 
-add_library(sf_nnue_probe STATIC
-  ${SKAKS_ROOT}/sf_nnue/bitboard.cpp
-  ${SKAKS_ROOT}/sf_nnue/evaluate.cpp
-  ${SKAKS_ROOT}/sf_nnue/misc.cpp
-  ${SKAKS_ROOT}/sf_nnue/position.cpp
-  ${SKAKS_ROOT}/sf_nnue/probe.cpp
-  ${SKAKS_ROOT}/sf_nnue/nnue_adapter.cpp
-  ${SKAKS_ROOT}/sf_nnue/nnue/evaluate_nnue.cpp
-  ${SKAKS_ROOT}/sf_nnue/nnue/features/half_ka_v2_hm.cpp
-)
-
-target_include_directories(sf_nnue_probe
-  PUBLIC
-    ${SKAKS_ROOT}/sf_nnue
-    ${SKAKS_ROOT}/sf_nnue/nnue
-    ${SKAKS_ROOT}/sf_nnue/nnue/features
-    ${SKAKS_ROOT}/sf_nnue/nnue/layers
-    ${SKAKS_ROOT}/include
-)
-
-target_compile_features(sf_nnue_probe PUBLIC cxx_std_23)
-
-chess_set_default_warnings(sf_nnue_probe)
-chess_enable_sanitizers(sf_nnue_probe)
-target_compile_options(sf_nnue_probe PRIVATE
-  -Wno-error
-  -Wno-old-style-cast
-  -Wno-sign-conversion
-  -Wno-implicit-int-conversion
-  -Wno-unused-const-variable
-)
-target_compile_definitions(sf_nnue_probe PRIVATE
-  EvalFileDefaultNameBig="${SKAKS_ROOT}/sf_nnue/nn-b1a57edbea57.nnue"
-  EvalFileDefaultNameSmall="${SKAKS_ROOT}/sf_nnue/nn-baff1ede1f90.nnue"
-)
-
-if(CHESS_ENABLE_NNUE_NEON)
-  include(CheckCXXSourceCompiles)
-  check_cxx_source_compiles([=[
-    #if !defined(__aarch64__) || !defined(__ARM_NEON)
-    #error This target does not support AArch64 NEON
-    #endif
-    #include <arm_neon.h>
-    int main() { return vaddvq_s32(vdupq_n_s32(0)); }
-  ]=] CHESS_TARGET_HAS_AARCH64_NEON)
-  if(CHESS_TARGET_HAS_AARCH64_NEON)
-    target_compile_definitions(sf_nnue_probe PRIVATE USE_NEON=8)
-  endif()
-endif()
+include(StockfishNnue)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set_target_properties(chess_engine_core PROPERTIES POSITION_INDEPENDENT_CODE ON)

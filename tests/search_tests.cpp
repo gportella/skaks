@@ -13,6 +13,21 @@ namespace {
 
 using chess::SideToMove;
 
+TEST(SearchPruning, DepthSlopesPreserveBaselineAndShallowRules) {
+  using namespace chess::search_detail;
+  for (int d = 1; d <= 12; ++d) {
+    EXPECT_EQ(reverse_margin(400, d, false), 400);
+    EXPECT_EQ(capture_floor(d, false), 0);
+  }
+  EXPECT_EQ(reverse_margin(375, 3, true), 375);
+  EXPECT_EQ(reverse_margin(375, 4, true), 415);
+  EXPECT_EQ(reverse_margin(375, 8, true), 575);
+  EXPECT_EQ(capture_floor(4, true), 0);
+  EXPECT_EQ(capture_floor(5, true), -25);
+  EXPECT_EQ(capture_floor(8, true), -100);
+  EXPECT_EQ(capture_floor(16, true), -100);
+}
+
 TEST(SearchPvsRetry, WhiteTriggersOnFailHigh) {
   const bool needs_retry =
       chess::search_detail::should_retry_pvs(SideToMove::White, 25, 10, 20);
@@ -132,6 +147,20 @@ TEST(SearchQuiescenceBudget, PollsCancellationInsideACaptureSequence) {
                                  budget));
   EXPECT_EQ(nodes, 64U);
   EXPECT_EQ(board.position_key, key);
+}
+
+TEST(SearchQuiescence, ScoresCheckmateWithoutStaticEvaluation) {
+  auto board = chess::initial_board("7k/6Q1/6K1/8/8/8/8/8 b - - 0 1");
+  std::uint64_t nodes = 0;
+  const chess::EvaluatorFn evaluator = [](const chess::Board&,
+                                          chess::NnueAdapter*) {
+    ADD_FAILURE() << "Static evaluation is unused in checkmate";
+    return 0;
+  };
+
+  EXPECT_EQ(chess::quiescence(board, -chess::INF, chess::INF,
+                              board.side_to_move, evaluator, nullptr, nodes),
+            chess::MATE_VALUE);
 }
 
 TEST(SearchQuiescence, IncludesEnPassantOnTheTacticalHorizon) {
@@ -286,3 +315,42 @@ TEST(DISABLED_SearchRegression, PrefersShorterMateFromRoot) {
 }
 
 } // namespace
+
+TEST(SearchTTPolicy, PreserveRetryWindowUnlessBoundCuts) {
+  using namespace chess;
+  int alpha = -235;
+  int beta = 1365;
+  EXPECT_FALSE(apply_tt_score(TTScorePolicy::CutoffOnly,
+                              TranspositionFlag::LowerBound, 565, alpha, beta));
+  EXPECT_FALSE(apply_tt_score(TTScorePolicy::CutoffOnly,
+                              TranspositionFlag::UpperBound, 639, alpha, beta));
+  EXPECT_EQ(alpha, -235);
+  EXPECT_EQ(beta, 1365);
+  EXPECT_TRUE(apply_tt_score(TTScorePolicy::CutoffOnly,
+                             TranspositionFlag::LowerBound, beta, alpha, beta));
+  EXPECT_TRUE(apply_tt_score(TTScorePolicy::CutoffOnly,
+                             TranspositionFlag::UpperBound, alpha, alpha, beta));
+  EXPECT_TRUE(apply_tt_score(TTScorePolicy::CutoffOnly,
+                             TranspositionFlag::Exact, 74, alpha, beta));
+}
+
+TEST(SearchTTPolicy, ProtectedPvIgnoresScoresAndControlStillTightens) {
+  using namespace chess;
+  int alpha = -100;
+  int beta = 100;
+  for (auto flag : {TranspositionFlag::Exact, TranspositionFlag::LowerBound,
+                    TranspositionFlag::UpperBound}) {
+    for (int score : {-200, 0, 200}) {
+      EXPECT_FALSE(apply_tt_score(TTScorePolicy::MoveOnly, flag, score,
+                                  alpha, beta));
+    }
+  }
+  EXPECT_EQ(alpha, -100);
+  EXPECT_EQ(beta, 100);
+  EXPECT_FALSE(apply_tt_score(TTScorePolicy::Tighten,
+                              TranspositionFlag::LowerBound, -20, alpha, beta));
+  EXPECT_FALSE(apply_tt_score(TTScorePolicy::Tighten,
+                              TranspositionFlag::UpperBound, 40, alpha, beta));
+  EXPECT_EQ(alpha, -20);
+  EXPECT_EQ(beta, 40);
+}

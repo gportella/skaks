@@ -2,6 +2,7 @@
 
 #include "chess/types.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 
@@ -14,7 +15,7 @@ public:
   TimeManager();
 
   void configure(SideToMove stm, const SearchLimits& limits);
-  void start();
+  void start(const std::atomic<std::chrono::steady_clock::rep>* ponder_start = nullptr);
   void set_complexity_hint(double hint);
 
   // Called only between completed iterations. Scores use the root side's POV.
@@ -43,6 +44,7 @@ public:
 
 private:
   std::chrono::steady_clock::time_point start_point_{};
+  const std::atomic<std::chrono::steady_clock::rep>* ponder_start_ = nullptr;
   bool running_ = false;
   bool enabled_ = false;
   std::uint64_t soft_limit_ms_ = 0;

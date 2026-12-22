@@ -17,6 +17,16 @@ struct LmrStats {
 };
 
 struct SearchStats {
+  std::atomic<std::uint64_t> move_cutoffs{0};
+  std::atomic<std::uint64_t> first_cutoffs{0};
+  std::atomic<std::uint64_t> tt_moves_searched{0};
+  std::atomic<std::uint64_t> tt_move_cutoffs{0};
+  std::atomic<std::uint64_t> rfp_cutoffs{0};
+  std::atomic<std::uint64_t> rfp_changed{0};
+  std::atomic<std::uint64_t> see_changed{0};
+  std::atomic<std::uint64_t> root_probe_nodes{0};
+  std::atomic<std::uint64_t> root_winner_nodes{0};
+  std::atomic<std::uint64_t> lmr_verify_nodes{0};
   LmrStats cut_node_lmr;
   LmrStats other_lmr;
   std::atomic<std::uint64_t> quiescence_nodes{0};
@@ -54,6 +64,16 @@ inline SearchStats& search_stats() {
 
 inline void reset_search_stats() {
   auto& stats = search_stats();
+  stats.move_cutoffs.store(0, std::memory_order_relaxed);
+  stats.first_cutoffs.store(0, std::memory_order_relaxed);
+  stats.tt_moves_searched.store(0, std::memory_order_relaxed);
+  stats.tt_move_cutoffs.store(0, std::memory_order_relaxed);
+  stats.rfp_cutoffs.store(0, std::memory_order_relaxed);
+  stats.rfp_changed.store(0, std::memory_order_relaxed);
+  stats.see_changed.store(0, std::memory_order_relaxed);
+  stats.root_probe_nodes.store(0, std::memory_order_relaxed);
+  stats.root_winner_nodes.store(0, std::memory_order_relaxed);
+  stats.lmr_verify_nodes.store(0, std::memory_order_relaxed);
   stats.cut_node_lmr.reset();
   stats.other_lmr.reset();
   stats.quiescence_nodes.store(0, std::memory_order_relaxed);

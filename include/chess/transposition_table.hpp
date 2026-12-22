@@ -14,6 +14,39 @@ namespace chess {
 
 enum class TranspositionFlag { None, Exact, LowerBound, UpperBound };
 
+// Even when a score is unusable, its move can still seed move ordering.
+enum class TTScorePolicy { Tighten, CutoffOnly, MoveOnly };
+
+inline bool apply_tt_score(TTScorePolicy policy, TranspositionFlag flag,
+                           int score, int& alpha, int& beta) {
+  if (policy == TTScorePolicy::MoveOnly) {
+    return false;
+  }
+  switch (flag) {
+  case TranspositionFlag::Exact:
+    return true;
+  case TranspositionFlag::LowerBound:
+    if (score >= beta) {
+      return true;
+    }
+    if (policy == TTScorePolicy::Tighten && score > alpha) {
+      alpha = score;
+    }
+    break;
+  case TranspositionFlag::UpperBound:
+    if (score <= alpha) {
+      return true;
+    }
+    if (policy == TTScorePolicy::Tighten && score < beta) {
+      beta = score;
+    }
+    break;
+  case TranspositionFlag::None:
+    break;
+  }
+  return false;
+}
+
 struct TranspositionEntry {
   std::uint64_t key = 0;
   Move best_move{};

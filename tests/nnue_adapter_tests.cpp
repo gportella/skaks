@@ -81,4 +81,22 @@ TEST(NnueAdapterTest, IncrementalMatchesRefreshSpecialMoves) {
   run_random_walk(board, adapter, 4, rng);
 }
 
+TEST(NnueAdapterTest, IncrementalMatchesRefreshAcrossNullMove) {
+  ensure_nnue_init();
+  Board board = initial_board("r3k2r/ppp1p1pp/8/3pPp2/8/8/PPPP1PPP/R3K2R w KQkq f6 0 3");
+  NnueAdapter adapter(board);
+  verify_incremental_matches_refresh(board, adapter);
+
+  const UndoNull undo = make_null_move(board);
+  adapter.push_null();
+  verify_incremental_matches_refresh(board, adapter);
+
+  std::mt19937 rng(54322);
+  run_random_walk(board, adapter, 3, rng);
+
+  adapter.pop_null();
+  undo_null_move(board, undo);
+  verify_incremental_matches_refresh(board, adapter);
+}
+
 } // namespace chess
