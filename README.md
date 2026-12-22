@@ -1,6 +1,6 @@
 # Skaks chess engine
 
-![skaks](assets/images/skaks_pict.png)
+<img src="assets/images/skaks-search-tree.png" alt="Skaks emblem with a king at the root of a chess search tree" width="360">
 
 Simple toy chess engine, for learning and fun. 
 
