@@ -163,6 +163,42 @@ TEST(SearchQuiescence, ScoresCheckmateWithoutStaticEvaluation) {
             chess::MATE_VALUE);
 }
 
+TEST(SearchQuiescenceTT, MateDistanceSurvivesCacheHitAtDifferentPly) {
+  const chess::EvaluatorFn evaluator = [](const chess::Board&,
+                                          chess::NnueAdapter*) { return 0; };
+  for (const char* fen : {"7k/6Q1/6K1/8/8/8/8/8 b - - 0 1",
+                          "8/8/8/8/8/6k1/6q1/7K w - - 0 1"}) {
+    auto board = chess::initial_board(fen);
+    const auto stm = board.side_to_move;
+    const int sign = stm == SideToMove::White ? -1 : 1;
+    chess::TranspositionTable tt;
+    std::uint64_t nodes = 0;
+    for (const int ply : {7, 19, 3}) {
+      const auto score = chess::quiescence(board, -chess::INF, chess::INF, stm,
+                                          evaluator, nullptr, nodes, &tt, ply);
+      EXPECT_EQ(score, sign * (chess::MATE_VALUE - ply));
+    }
+  }
+}
+
+TEST(SearchQuiescence, FindsQuietMateWithoutCapturesAtThePlyLimit) {
+  auto board = chess::initial_board("7k/8/5KQ1/8/8/8/8/8 w - - 0 1");
+  const auto saved = chess::search_params();
+  auto params = saved;
+  params.quiescence_max_quiet_checks = 16;
+  params.quiescence_max_ply = 1;
+  chess::set_search_params(params);
+
+  std::uint64_t nodes = 0;
+  const chess::EvaluatorFn evaluator = [](const chess::Board&,
+                                          chess::NnueAdapter*) { return 0; };
+  const auto score = chess::quiescence(board, -chess::INF, chess::INF,
+                                      board.side_to_move, evaluator, nullptr,
+                                      nodes, nullptr, 7);
+  chess::set_search_params(saved);
+  EXPECT_EQ(score, chess::MATE_VALUE - 8);
+}
+
 TEST(SearchQuiescence, IncludesEnPassantOnTheTacticalHorizon) {
   auto board = chess::initial_board("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1");
   const auto initial_key = board.position_key;

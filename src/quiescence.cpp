@@ -28,7 +28,7 @@ inline int capture_gain(const Move& move) {
 
 uint16_t collect_quiet_checks(Board& board, SideToMove stm,
                               std::array<uint32_t, kMaxMovementCount>& out,
-                              NnueAdapter* nnue_adapter, uint16_t max_checks) {
+                              uint16_t max_checks) {
   uint16_t pseudo_count = 0;
   auto pseudo = generate_all_moves(board, stm, pseudo_count);
   uint16_t kept = 0;
@@ -40,21 +40,12 @@ uint16_t collect_quiet_checks(Board& board, SideToMove stm,
       continue;
     }
 
-    Undo undo = make_move(board, move);
-    if (nnue_adapter) {
-      nnue_adapter->push_move(move);
-    }
-    const bool legal = !is_check(board, flip_side(stm));
-    bool gives_check = false;
-    if (legal) {
-      gives_check = is_check(board, board.side_to_move);
-    }
+    const Undo undo = make_move(board, move);
+    const bool legal_check = !is_check(board, stm) &&
+                             is_check(board, board.side_to_move);
     undo_move(board, undo);
-    if (nnue_adapter) {
-      nnue_adapter->pop_move();
-    }
 
-    if (legal && gives_check) {
+    if (legal_check) {
       out[kept++] = pseudo[i];
     }
   }
@@ -87,7 +78,14 @@ std::optional<int> quiescence_impl(
 
   // The tactical extension has its own ply budget. Keep the absolute ply
   // for mate scores, transposition table entries, and selective depth.
+  const auto mate_score = [stm, ply] {
+    return normalize_mate_score(
+        stm == SideToMove::White ? -MATE_VALUE : MATE_VALUE, ply);
+  };
   if (ply - entry_ply >= sparams.quiescence_max_ply) {
+    if (is_check(board, stm) && !has_legal_moves(board, stm)) {
+      return mate_score();
+    }
     return evaluator(static_cast<const Board&>(board), nnue_adapter);
   }
 
@@ -212,11 +210,10 @@ std::optional<int> quiescence_impl(
     move_count = static_cast<uint16_t>(sparams.quiescence_max_noisy_moves);
   }
 
-  // If no moves, return mate/draw/stand-pat depending on check
-  if (move_count == 0) {
+  // An empty noisy move list can still have legal quiet checks.
+  if (move_count == 0 && (in_check || sparams.quiescence_max_quiet_checks <= 0)) {
     if (in_check) {
-      const int mate = normalize_mate_score(
-          stm == SideToMove::White ? -MATE_VALUE : MATE_VALUE, ply);
+      const int mate = mate_score();
       if (tt)
         tt->store(board.position_key, 0, mate, TranspositionFlag::Exact, Move{},
                   ply);
@@ -329,16 +326,12 @@ std::optional<int> quiescence_impl(
 
     // Recurse on tactical move
     Undo undo = make_move(board, move);
-    if (nnue_adapter) {
-      nnue_adapter->push_move(move);
-    }
-
     if (!in_check && is_check(board, stm)) {
       undo_move(board, undo);
-      if (nnue_adapter) {
-        nnue_adapter->pop_move();
-      }
       continue;
+    }
+    if (nnue_adapter) {
+      nnue_adapter->push_move(move);
     }
 
     const auto score = quiescence_impl(board, alpha, beta, flip_side(stm),
@@ -361,8 +354,8 @@ std::optional<int> quiescence_impl(
     if (quiet_cap > 0) {
       std::array<uint32_t, kMaxMovementCount> quiet_checks{};
       // not worth keeping track of quiet moves from before, recompute for now
-      const uint16_t quiet_count = collect_quiet_checks(board, stm, quiet_checks,
-                                                        nnue_adapter, quiet_cap);
+      const uint16_t quiet_count =
+          collect_quiet_checks(board, stm, quiet_checks, quiet_cap);
       for (uint16_t i = 0; i < quiet_count; ++i) {
         Move move = decode_move(quiet_checks[i]);
         Undo undo = make_move(board, move);

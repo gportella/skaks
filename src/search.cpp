@@ -600,9 +600,13 @@ MoveEvaluationResult evaluate_move(Board& board, const Move& move,
         }
       }
     } else {
-      child = run_search(search_depth, ctx.alpha, ctx.beta,
-                         ctx.is_pv && is_first_move,
-                         reduction == 0 &&
+      // Root PVS is disabled, so later root moves can get a wide window too.
+      // Protect those searches from non-PV pruning and TT score cutoffs.
+      const bool root_full_window =
+          ctx.is_pv && ctx.ply_from_root == 0 && ctx.beta - ctx.alpha > 1;
+      const bool child_pv = ctx.is_pv && (is_first_move || root_full_window);
+      child = run_search(search_depth, ctx.alpha, ctx.beta, child_pv,
+                         !root_full_window && reduction == 0 &&
                              (!is_first_move || !ctx.is_cut_node));
       if (child.aborted) {
         undo_move(board, undo);
