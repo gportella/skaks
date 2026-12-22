@@ -19,6 +19,17 @@ struct QuiescenceBudget {
   TTScorePolicy tt_policy = TTScorePolicy::Tighten;
 };
 
+namespace search_detail {
+
+// The recursive search passes a side-to-move window and receives that score.
+[[nodiscard]] std::optional<int> quiescence_negamax(
+    Board& board, int alpha, int beta, SideToMove stm,
+    const EvaluatorFn& evaluator, NnueAdapter* nnue_adapter,
+    std::uint64_t& nodes, const QuiescenceBudget& budget,
+    TranspositionTable* tt, int ply, int* max_ply);
+
+} // namespace search_detail
+
 [[nodiscard]] std::optional<int> quiescence(
     Board& board, int alpha, int beta, SideToMove stm,
     const EvaluatorFn& evaluator, NnueAdapter* nnue_adapter,

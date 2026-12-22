@@ -14,6 +14,20 @@ namespace chess {
 
 enum class TranspositionFlag { None, Exact, LowerBound, UpperBound };
 
+// TT entries are White-relative. Negating a score reverses its bound.
+inline constexpr TranspositionFlag orient_tt_flag(SideToMove stm,
+                                                  TranspositionFlag flag) {
+  if (stm == SideToMove::Black) {
+    if (flag == TranspositionFlag::LowerBound) {
+      return TranspositionFlag::UpperBound;
+    }
+    if (flag == TranspositionFlag::UpperBound) {
+      return TranspositionFlag::LowerBound;
+    }
+  }
+  return flag;
+}
+
 // Even when a score is unusable, its move can still seed move ordering.
 enum class TTScorePolicy { Tighten, CutoffOnly, MoveOnly };
 

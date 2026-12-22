@@ -28,37 +28,15 @@ TEST(SearchPruning, DepthSlopesPreserveBaselineAndShallowRules) {
   EXPECT_EQ(capture_floor(16, true), -100);
 }
 
-TEST(SearchPvsRetry, WhiteTriggersOnFailHigh) {
-  const bool needs_retry =
-      chess::search_detail::should_retry_pvs(SideToMove::White, 25, 10, 20);
-  EXPECT_TRUE(needs_retry);
+TEST(SearchPvsRetry, RetriesOnFailHigh) {
+  EXPECT_TRUE(chess::search_detail::should_retry_pvs(20, 20));
+  EXPECT_TRUE(chess::search_detail::should_retry_pvs(25, 20));
+  EXPECT_FALSE(chess::search_detail::should_retry_pvs(19, 20));
 }
 
-TEST(SearchPvsRetry, WhiteDoesNotTriggerOnFailLow) {
-  const bool needs_retry =
-      chess::search_detail::should_retry_pvs(SideToMove::White, 5, 10, 20);
-  EXPECT_FALSE(needs_retry);
-}
-
-TEST(SearchPvsRetry, BlackTriggersOnFailLow) {
-  const bool needs_retry =
-      chess::search_detail::should_retry_pvs(SideToMove::Black, 5, 10, 20);
-  EXPECT_TRUE(needs_retry);
-}
-
-TEST(SearchPvsRetry, BlackDoesNotTriggerOnFailHigh) {
-  const bool needs_retry =
-      chess::search_detail::should_retry_pvs(SideToMove::Black, 25, 10, 20);
-  EXPECT_FALSE(needs_retry);
-}
-
-TEST(SearchSingular, ExchangeMarginMirrorsForBlack) {
-  EXPECT_EQ(chess::search_detail::singular_threshold(SideToMove::White, 100,
-                                                    6, 8),
-            52);
-  EXPECT_EQ(chess::search_detail::singular_threshold(SideToMove::Black, -100,
-                                                    6, 8),
-            -52);
+TEST(SearchSingular, SubtractsMarginFromSideToMoveScore) {
+  EXPECT_EQ(chess::search_detail::singular_threshold(100, 6, 8), 52);
+  EXPECT_EQ(chess::search_detail::singular_threshold(-100, 6, 8), -148);
 }
 
 TEST(SearchRestrictedTT, ExcludedLineDoesNotPoisonUnrestrictedSearch) {
@@ -329,24 +307,34 @@ TEST(SearchRegression, PreservesMateDistanceFromQuiescence) {
   EXPECT_EQ(result.score, chess::MATE_VALUE - 3);
 }
 
-TEST(DISABLED_SearchRegression, PrefersShorterMateFromRoot) {
+TEST(SearchRegression, PrefersShorterMateFromRoot) {
   chess::reset_search_params();
-
-  chess::Board board = chess::initial_board(
-      "8/5p2/2K2p2/p3kp2/Rp2p3/4R2B/8/4Q3 w - - 0 1");
-
+  struct Position {
+    std::string_view fen;
+    chess::Square from;
+    chess::Square to;
+    int score;
+  };
+  const Position positions[] = {
+      {"8/5p2/2K2p2/p3kp2/Rp2p3/4R2B/8/4Q3 w - - 0 1",
+       chess::Square::E3, chess::Square::B3, chess::MATE_VALUE - 3},
+      {"4q3/8/4r2b/rP2P3/P3KP2/2k2P2/5P2/8 b - - 0 1",
+       chess::Square::E6, chess::Square::B6, -chess::MATE_VALUE + 3},
+  };
   chess::SearchParameters params{};
   params.depth = 10;
-
   const chess::EvaluatorFn evaluator = [](const chess::Board&,
                                           chess::NnueAdapter*) { return 0; };
-  const chess::SearchResult result =
-      chess::search_position(board, board.side_to_move, params, evaluator);
 
-  EXPECT_EQ(result.best_move.from, chess::to_index(chess::Square::E3));
-  EXPECT_EQ(result.best_move.to, chess::to_index(chess::Square::B3));
-  EXPECT_TRUE(chess::is_mate_score(result.score));
-
+  for (const auto& position : positions) {
+    SCOPED_TRACE(position.fen);
+    auto board = chess::initial_board(position.fen);
+    const auto result =
+        chess::search_position(board, board.side_to_move, params, evaluator);
+    EXPECT_EQ(result.best_move.from, chess::to_index(position.from));
+    EXPECT_EQ(result.best_move.to, chess::to_index(position.to));
+    EXPECT_EQ(result.score, position.score);
+  }
   chess::reset_search_params();
 }
 

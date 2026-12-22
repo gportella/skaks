@@ -1,10 +1,25 @@
 #pragma once
 
 #include "chess/defaults.hpp"
+#include "chess/types.hpp"
 
 #include <cstdlib>
+#include <utility>
 
 namespace chess {
+
+// Convert between White-relative and side-to-move scores in either direction.
+inline constexpr int orient_score(SideToMove stm, int score) {
+  return stm == SideToMove::White ? score : -score;
+}
+
+inline constexpr std::pair<int, int> orient_window(SideToMove stm, int alpha,
+                                                  int beta) {
+  if (stm == SideToMove::Black) {
+    return {-beta, -alpha};
+  }
+  return {alpha, beta};
+}
 
 inline constexpr bool is_mate_score(int score) {
   return score >= MATE_THRESHOLD || score <= -MATE_THRESHOLD;
