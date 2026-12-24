@@ -1,0 +1,83 @@
+--- a/src/search.cpp
++++ b/src/search.cpp
+@@ -689,6 +689,7 @@
+       : scratch{.ordering = ordering} {}
+
+   SearchScratch scratch;
++  std::function<void(LazySmpThread&)> root;
+   std::shared_ptr<LazySmpSplitPoint> split_point;
+   Board board;
+   MoveHistory history;
+@@ -769,7 +770,7 @@
+
+ thread_local LazySmpThread* tls_lazy_thread = nullptr;
+
+-void execute_lazy_task(LazySmpTask& task, LazySmpThread& thread) {
++[[maybe_unused]] void execute_lazy_task(LazySmpTask& task, LazySmpThread& thread) {
+   LazySmpContext* ctx = thread.context;
+   if (!ctx) {
+     return;
+@@ -833,7 +834,7 @@
+     ctx.queue.pop_front();
+     ++ctx.active;
+     lock.unlock();
+-    execute_lazy_task(*task, thread);
++    task->root(thread);
+     task.reset();
+     lock.lock();
+     if (--ctx.active == 0 && ctx.queue.empty()) {
+@@ -1965,6 +1966,11 @@
+   // ITERATIVE DEEPENING LOOP
+   // depth means remaining depth to search
+   for (int current_depth = 1; current_depth <= params.depth; ++current_depth) {
++    if (scratch.thread && scratch.thread->id > 0 && current_depth >= 2 &&
++        current_depth < params.depth &&
++        (current_depth + scratch.thread->id) % (2 + scratch.thread->id % 4) == 0) {
++      continue;
++    }
+     if (scratch.time_manager && scratch.time_manager->hard_limit_reached()) {
+       stopped_by_abort = true;
+       break;
+@@ -2394,7 +2400,7 @@
+       handles.emplace_back(lazy_worker_loop, std::ref(thread));
+ #endif
+     }
+-    context.helper_count = static_cast<int>(handles.size());
++    context.helper_count = 0;
+   }
+
+   ~Impl() {
+@@ -2449,6 +2455,7 @@
+     LazySmpContext& context;
+     LazySmpThread* previous;
+     ~SearchScope() {
++      context.internal_abort.store(true, std::memory_order_relaxed);
+       context.drain();
+       tls_lazy_thread = previous;
+     }
+@@ -2456,6 +2463,25 @@
+   tls_lazy_thread = &coordinator;
+   SearchParameters parallel_params = params;
+   parallel_params.abort_flag = ctx.abort_flag;
++  // Helpers own full boards and histories. Only the coordinator controls
++  // time and emits PVs. All searches share the lock-free TT.
++  for (std::size_t i = 0; i < impl_->handles.size(); ++i) {
++    auto task = std::make_unique<LazySmpTask>(MoveOrderingTables{});
++    task->board = board;
++    if (history) task->history = *history;
++    auto hp = params;
++    hp.time_manager = nullptr;
++    hp.info_callback = nullptr;
++    hp.abort_flag = &ctx.internal_abort;
++    task->root = [t=task.get(), hp, stm, tt, repetition_start, &evaluator,
++                  with_history = history != nullptr](LazySmpThread& thread) {
++      if (hp.abort_flag->load(std::memory_order_relaxed)) return;
++      thread.nnue_adapter->reset(t->board);
++      search_position(t->board, stm, hp, evaluator,
++                      with_history ? &t->history : nullptr, tt, repetition_start);
++    };
++    ctx.enqueue(std::move(task));
++  }
+   return search_position(board, stm, parallel_params, evaluator, history, tt,
+                          repetition_start);
+ }

@@ -45,3 +45,7 @@ optuna.db-journal
 eval_pairs_*.csv
 *.nnue
 nn-*.nnue
+
+# Local package and interpreter caches
+.pnpm-store/
+__pycache__/

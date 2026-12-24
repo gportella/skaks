@@ -1,207 +1,154 @@
 # Skaks chess engine
 
-<img src="assets/images/skaks-search-tree.png" alt="Skaks emblem with a king at the root of a chess search tree" width="360">
+![Colourful Skaks chess banner](assets/images/skaks_pict.png)
 
-Simple toy chess engine, for learning and fun. 
+Skaks is a C++23 chess engine I build for fun and to learn how chess search works. I use Stockfish 18’s NNUE evaluator so I can spend more time on the parts I enjoy most — deciding which moves to search, how deeply to search them and when to stop.
 
-> Uses Stockfish NNUE as I was tired of tuning my eval. There's at least 200 ELO point difference between the classical heuristic and the NNUE version. The incremental eval for NNUE is ok, though done via an adaptor. Even with the Stockfish NNUE and all my efforts to improve search, it's not a very strong engine, 2000 ELO tops.
+Skaks speaks UCI and works in chess GUIs such as En Croissant. It also supports self-play, position analysis and performance experiments.
 
-When executed, it does `UCI` by default (just run `skaks`, or `skaks --uci`). Other options available via cli, `skaks -h`.
+[Build and play](#build-and-play) · [Search methods](#search-methods) · [Versions](#versions) · [Results](#results) · [Testing](#testing) · [Parallel search](#parallel-search)
 
-By default, the NNUE is active. To use the old heuristics (*aka* HCE), do `skaks --no-nnue --uci`, do use `--uci` or `-u` to enable `UCI` mode or else it starts self-play.
+## Build and play
 
-By default it uses as many threads as logical CPU cores, but you can change this via `--threads`. 
-
-Supports time controls (though could be better), fixed-depth or fixed-node search (fixed node is single-threaded for now), both via cli or `UCI`. The most significant (??) search params can be set via cli or `UCI`, besides the python bindings (see further down).
-
-![strip top](assets/images/strip_top.png)
-
-## Root search experiments
-
-These experiments default to off. With both root ordering switches enabled
-in single-PV searches without root exclusions, the engine keeps the hash
-move first. From depth three it then prioritizes checks and promotions,
-using the previous iteration's node counts to order quiet moves. The independent
-capture switch affects static exchange evaluation (SEE) pruning in the main
-search. Quiescence keeps its own capture filters.
-
-| Switch | Search behavior |
-| --- | --- |
-| `SKAKS_ROOT_ORDER=1` | Search quiet moves that used more nodes at the previous depth earlier. |
-| `SKAKS_PRIORITIZE_CHECKS=1` | With root ordering enabled, prioritize checks and promotions after the hash move. |
-| `SKAKS_PROTECT_FORCING_CAPTURES=1` | Keep checking captures and capture promotions that would fail the main-search SEE threshold. |
-| `SKAKS_ROOT_LMR=1` | Reduce late quiet challengers by one or two plies. Repeat at full depth if they raise alpha. |
-
-The comparison script uses python-chess, one thread and a 16 MiB hash per
-engine. Its `base` variant disables all four features. Use `tactical` for the
-two ordering changes plus capture protection, `checks` for both ordering changes alone, and `forcing` for
-both ordering changes plus root reductions. Use `both` for quiet ordering plus
-reductions, or `order` and `lmr` to test them individually. To measure the additional effect
-of `SKAKS_CUTOFF_HISTORY=1`, use `--baseline forcing --variant forcing-history`.
-This updates quiet-move history on cutoffs and penalizes earlier failed quiet moves.
-Use `--baseline forcing-history --variant pv` to test a larger principal variation
-offset for interior late move reductions. This sets the candidate's UCI option
-`lmr_pv_offset` to 1.5 instead of the default 1.0, reducing promising lines less.
-
-```sh
-python scripts/compare_root_search.py build/negamax/src/skaks --variant tactical --nodes 20000 > paired.csv
-```
-
-Use `--depth 10` or `--ms 150` in place of the node limit to compare fixed
-depth or time. The default CSV suite scores the first reply after the setup
-move. For EPD best-move and avoid-move tests, try
-`--suite validation_puzzles/eigennmann_rapid_engine.epd`.
-
-## Current version 
-
-
-```test
-> skaks -vv
-
-
-skaks version 0.17.0
-Optimizations:
- - Bitboard move generation with precomputed attack masks
- - Alpha-beta search with transposition table caching
- - Zobrist hashing for incremental board state keys
- - Repetition detection through historical position tracking
- - Move ordering seeded by cached transposition moves
- - PV search with some reductions
- - Root move exclusion support for iterative deepening
- - Quiescence search to reduce horizon effect
- - Killer move heuristic for quiet move ordering
- - Support for polyglot book of moves
- - Null move pruning, 2-ply historical heuristic and SEE sorting
- - Time management for search limits
- - Added MVV-LVA and SEE for capture move ordering
- - Threaded UCI search support, with pondering
- - Parameter loading from external file
- - SIMD optimizations for bitboard operations and threads
- - Incremental eval NNUE from Stockfish
- - Extensive CLI modes for self-play, benchmarking, and profiling
- - Futility and SEE pruning in search
- - Compiled with NEON eval_linear path
-```
-
-![strip middle](assets/images/strip_mid.png)
-
-### HCE vs NNUE
-
-
-I did not manage to improve the classical heuristics very much, I don't have the know-how, patience and computational resources to do so. Borrowed some PST from various engines and tried with `Texel`, but a good fit against the `win-lose-draw` curve from quiet positions obtained from millions of high-profile games did not really translate into great play for me. `SPSA` + poor-man's `SPRT` should do, but don't have the time and resources, and the evaluation parameters were improving very slowly. Did not want to add more terms to the mix. Therefore I took the approach to *borrow* Stockfish's NNUE, and spend the time coding search. The search params still need to be fine-tuned, though, just took values that seem reasonable. Overall, the change to NNUE was for the better; quick and dirty comparison with `fastchess`:
-
-```
-fastchess -rounds 1200 \
--engine cmd=skaks name=Skaks-NNUE \
--engine cmd=skaks_hce name=Skaks-HCE \
--openings file=lichess_elite_2015-09.pgn format=pgn order=random \ 
--repeat \
--concurrency 4 \
--sprt elo0=0 elo1=2 alpha=0.05 beta=0.05  
--each tc=5+0.1  
-
-[...]
---------------------------------------------------
-Results of Skaks-NNUE vs Skaks-HCE (5+0.1, 14t, NULL, lichess_elite_2015-09.pgn):
-Elo: 232.74 +/- 23.37, nElo: 292.26 +/- 22.05
-LOS: 100.00 %, DrawRatio: 40.04 %, PairsRatio: 285.00
-Games: 954, Wins: 739, Losses: 181, Draws: 34, Points: 756.0 (79.25 %)
-Ptnml(0-2): [1, 0, 191, 10, 275], WL/DD Ratio: 14.92
-LLR: 2.95 (100.0%) (-2.94, 2.94) [0.00, 2.00]
---------------------------------------------------
-SPRT ([0.00, 2.00]) completed - H1 was accepted
-```
-
-
-#### Aditional helpers 
-
-There's a `--perf` option, useful for regressions. I leave here a couple of scripts to track the performance in terms of number of nodes and nodes/ms. It's not very significant, as the real performance can be best seen via play. 
-
-There's a small python binding in `bindings/python`, a library called `skaks_eval`, which makes it easier to play around with the evals, do a large number of self-play with different sets of params, etc. I use these in `skaks-opt`, which is a *cli* for parameter tuning, etc. No documentation for now, too many changes and needs clean-up.
-
-First install the `skaks_eval` library, e.g. 
-
-```bash
-cd bindings/python
-pip install -e . 
-```
-
-and then you can install `skaks-opt`, from this directory, also using `pip install -e .` or similar. 
-
-`skaks-opt` has a subcommand, `skaks-opt perf-pgn` that allows to profile the execution a bit better by playing some games, it's good to check the miliseconds per ply.
-
-![knight](assets/images/knight.png)
-
-## Prerequisites
-
-
-- CMake 3.24+
-- Ninja (recommended generator)
-- clang/clang++ (Apple Clang 15+ or LLVM clang)
-- Python 3.11+ if you plan to use additional tooling for perf benchamarking and puzzles.
-- `stockfish` or any other engine to challange.
-
-Optional:
-
-- `llvm` package (Homebrew) for updated clang-tidy/clang-format tools
-- Cross-compilation sysroots for Linux targets (see `cmake/toolchains/`)
-
-## Building
-
-```sh
-cmake --preset dev-debug
-cmake --build --preset dev-debug
-```
-
-The binary is called `skaks`, there's some help in `skaks -h`.
-
-Release build with interprocedural optimization:
+Use CMake 3.24 or newer, Ninja, Git and Clang with C++23 support. The first build needs internet access to fetch missing dependencies and NNUE networks.
 
 ```sh
 cmake --preset dev-release
 cmake --build --preset dev-release
+build/release/src/skaks --version
+build/release/src/skaks --uci
 ```
 
-## Installing
+Add `build/release/src/skaks` as a local UCI engine in your GUI. Running Skaks without arguments also starts UCI. When passing options such as `--threads 4`, include `--uci` explicitly to avoid starting self-play. For a quick manual check, send these commands in order, waiting for `uciok` and `readyok` before continuing.
 
-After building, install the `skaks` executable to your chosen prefix:
-
-```sh
-cmake --install build/debug
+```text
+uci
+setoption name Threads value 4
+setoption name Hash value 128
+isready
+position startpos moves e2e4 c7c5
+go depth 10
 ```
 
-To place the binary directly in `~/bin`, configure with a custom install directory and override the prefix during install:
+Look for `bestmove` after the search. Send `quit` to exit. Use `--help` for CLI options or `-vv` for build details.
 
-```sh
-cmake --preset dev-debug -DSKAKS_INSTALL_BINDIR=.
-cmake --build --preset dev-debug
-cmake --install build/debug --prefix "$HOME/bin"
-```
+| Setting | What it controls |
+| --- | --- |
+| `Threads` | Search threads, including the coordinator. Use one thread for repeatable comparisons. Fixed-node searches always use one thread. |
+| `Hash` | Transposition table size in MiB. |
+| `Ponder` | Search during the opponent’s turn when the GUI sends `go ponder`. The turn clock starts on `ponderhit`. |
+| `SyzygyPath` | Directory containing local endgame tablebases. You can also set `SKAKS_SYZYGY_PATH`. |
+| `--no-polyglot` | Disable opening book moves when benchmarking search. Use `--polyglot-book PATH` to select a book. |
+
+To install the release binary under `~/bin`, run `cmake --install build/release --prefix "$HOME"`. For a debug build with sanitizers, use the `dev-debug` configure and build presets.
+
+![Chess artwork](assets/images/strip_top.png)
+
+## Search methods
+
+| Stage | How Skaks handles it |
+| --- | --- |
+| Move generation | Bitboards, precomputed attacks and magic bitboards for sliding pieces. A legal transposition move can be tried before generating the remaining moves. |
+| Search | Iterative deepening, negamax alpha-beta, principal variation search and aspiration windows. A move that beats a reduced search window gets a closer look. |
+| Move ordering | Try the cached move first. Rank captures by victim, attacker and static exchange evaluation (SEE). Even exchanges rank ahead of ordinary quiet moves. Killers, countermoves and history tables guide quiet moves. |
+| Selectivity | Late move reductions depend on depth, move number, history and node type. Null-move, futility and SEE pruning skip unlikely improvements. Quiescence resolves tactical continuations and checks. |
+| Evaluation | Incremental Stockfish 18 NNUE updates through the Skaks adapter. The adapter converts evaluation units to centipawns. Search also learns corrections from earlier positions. |
+| Draws and endings | Repetition history, insufficient material, the fifty-move rule and optional Syzygy probes. A checkmating move takes precedence over a draw claim. |
+| Clock management | Soft and hard deadlines account for time remaining and increment. Stable best moves can finish early. A falling score or changing principal variation can justify another iteration. The default bullet horizon is 20 moves unless the GUI supplies `movestogo`. |
+
+### Evaluation choices
+
+I tried tuning the handcrafted evaluation with piece-square tables, Texel fitting and self-play. Fitting game results better didn’t consistently translate into better play. In an early 954-game Fastchess comparison at 5 seconds plus 100 ms per move, the NNUE build scored 739 wins, 181 losses and 34 draws against the handcrafted build. That result motivated the switch to NNUE.
+
+CMake checks the two network files in `sf_nnue/` and downloads missing files into the build directory. Set `-Dnnue_dir=/path/to/networks` to supply them locally. Supported AArch64 builds enable NEON by default. To experiment with the handcrafted evaluator, configure with `-DSKAKS_ENABLE_HCE=ON` and run with `--no-nnue --uci`.
+
+## Versions
+
+The engine reports **0.21.1**. The first row describes changes on `main` since that release. Use `git rev-parse --short HEAD` alongside the engine version when recording benchmarks.
+
+| Version | Changes |
+| --- | --- |
+| `main` after 0.21.1 | Negamax port, staged move generation, NNUE score conversion and promotion fixes, stronger late move reductions, revised clock allocation, endgame draw handling and reusable search workers. |
+| [0.21.1](https://github.com/gportella/skaks/commit/92aa81ef802fbd4eb420345f66322d07887a2e2b) | Protected root searches and quiescence fixes. |
+| [0.21.0](https://github.com/gportella/skaks/commit/a8713270ed8964e1cb8430c2d84775342a74aecb) | Stockfish 18 NNUE and UCI pondering. |
+| [0.20.12-clock](https://github.com/gportella/skaks/commit/8d3a3243ab013de11bc7108ca86091787799398f) | Fixed deadlines and time allocation between completed depths. |
+| [0.20.11](https://github.com/gportella/skaks/commit/9c194276a5249e78560bf2791d18fb0cb6e04618) | Earlier search and NNUE improvements. |
+
+![Chess artwork](assets/images/strip_mid.png)
+
+## Results
+
+These are local Fastchess comparisons. Each opening was played twice with reversed colors. The sequential probability ratio tests (SPRTs) compared 0 against +20 logistic Elo at 5% error rates. The decision boundaries were ±2.94. A positive score at the game cap can still be inconclusive.
+
+| Change against its baseline | Threads | Wins | Losses | Draws | Score | LLR | Decision |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Earlier equal captures and stronger reductions | 1 | 127 | 83 | 108 | 56.9% | +3.00 | Passed |
+| Bullet horizon of 20 moves instead of 12 | 1 | 90 | 48 | 56 | 60.8% | +2.98 | Passed |
+| Reuse workers across searches | 8 | 96 | 77 | 83 | 53.7% | +1.55 | Inconclusive |
+
+All three used 0.5 seconds plus 5 ms per move. The first two used 16 MiB hash per engine, the worker test 128 MiB. The worker test included one time loss by the previous build. Removing that opening pair gives 53.5%. The baselines differ, so these results cannot be added together.
+
+At 2 seconds plus 20 ms per move, [the clock update](https://github.com/gportella/skaks/commit/44038e6faef5c5e7ef147f59550fd63957ae55a8) scored 56% against Stockfish 18 limited to 2950 and 49% against the 3000 setting. Each match lasted 50 games. These settings describe the opponent on this machine. Skaks has no established absolute rating from these tests.
 
 ## Testing
 
 ```sh
-ctest --preset dev-debug
+ctest --preset dev-release
+python3 -m pip install python-chess
+python3 scripts/compare_root_search.py build/release/src/skaks --variant tactical --nodes 20000 > build/paired.csv
 ```
 
-Or run directly:
+The C++ tests cover move generation, board restoration, evaluation, search, clocks and UCI. The comparison script uses one thread and 16 MiB hash. It scores the reply after the setup move in the default puzzle CSV. Use `--depth 10` or `--ms 150` for other budgets. For an EPD suite, try `--suite validation_puzzles/eigennmann_rapid_engine.epd` or the [nine positions from Stockfish losses](validation_puzzles/regressions/README.md).
+
+### Root search experiments
+
+These switches default to off. Ordering experiments apply to single-PV root searches without exclusions. From depth three, they keep the hash move first and can prioritize checks and promotions before ranking quiet moves by earlier search effort.
+
+| Switch | Experiment |
+| --- | --- |
+| `SKAKS_ROOT_ORDER=1` | Search quiet moves that consumed more nodes in the previous iteration earlier. |
+| `SKAKS_PRIORITIZE_CHECKS=1` | With root ordering enabled, prioritize checks and promotions. |
+| `SKAKS_PROTECT_FORCING_CAPTURES=1` | Spare checking captures and capture promotions from main-search SEE pruning. Quiescence keeps its own filters. |
+| `SKAKS_ROOT_LMR=1` | Reduce late quiet root challengers by one or two plies and repeat at full depth if they raise alpha. |
+| `SKAKS_CUTOFF_HISTORY=1` | Reward quiet cutoffs and penalize earlier failed quiet moves. |
+
+The script’s `base` variant disables these switches. Choose `order`, `lmr` or `both` for quiet ordering and root reductions. Use `checks` for ordering with checks, `tactical` to add capture protection, or `forcing` to add root reductions. Compare `forcing` with `forcing-history` to isolate cutoff history. Compare `forcing-history` with `pv` to raise the interior PV reduction offset from 1.0 to 1.5.
+
+### Python tooling
+
+The [Python bindings](bindings/python/README.md) expose evaluation and search through `skaks_eval`. To install the bindings and the tuning CLI from the repository root, run the following in a Python environment.
 
 ```sh
-cmake --build --preset dev-debug --target chess_engine_tests
-ctest --test-dir build/debug --output-on-failure
+python3 -m pip install -e ./bindings/python
+python3 -m pip install -e .
+skaks-opt perf-pgn --help
 ```
 
+Use the engine’s `--perf` mode for local profiling. Compare changes in paired games before drawing conclusions about strength.
+
+![Knight](assets/images/knight.png)
+
+## Parallel search
+
+The coordinator searches the first move and can split later moves among persistent helpers. Each helper has its own NNUE state. Workers share the transposition table and finish outstanding tasks before a new search takes over.
+
+In a separate eight-thread match, the independent-search prototype scored 77 wins, 57 losses and 58 draws against the worker pool. The SPRT was inconclusive at +1.25 LLR, so move splitting remains the default.
+
+The [parallel search experiments](experiments/parallel/README.md) include a prototype where each worker searches the full position independently, a 130-position replay and a UCI stress test for cancellation, thread-count changes and pondering.
+
+<img src="assets/images/skaks-search-tree.png" alt="Skaks emblem with a king at the root of a chess search tree" width="360">
 
 ## Cross-compiling
 
-Two sample toolchain presets are provided for Linux x86_64 and arm64 targets (`cmake/toolchains/clang-linux-*.cmake`). Update the sysroot paths to match your environment, then configure:
+The `linux-cross-x86_64` and `linux-cross-arm64` presets use Clang and target sysroots. Adjust the toolchain paths in [cmake/toolchains](cmake/toolchains/) for your environment.
 
 ```sh
 cmake --preset linux-cross-x86_64
 cmake --build --preset linux-cross-x86_64
 ```
 
-The presets assume a clang-based cross toolchain (`clang --target=<triple>`). Adjust the compiler paths and `CMAKE_SYSROOT` as needed.
+## Credits and license
 
+Skaks is distributed under the [GNU GPL v3](LICENSE). See the [Stockfish 18 evaluator notes](sf_nnue/stockfish18/README.md), [Stockfish authors](sf_nnue/stockfish18/AUTHORS) and [Fathom license](fathom/LICENSE).
 
-![strip bottom](assets/images/strip_bottom.png)
+![Chess artwork](assets/images/strip_bottom.png)
