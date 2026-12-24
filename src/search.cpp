@@ -700,12 +700,16 @@ struct LazySmpSplitPoint {
 };
 
 struct LazySmpTask {
-  bool retrying = false;
+  // Snapshot ordering directly into the helper's private search state.
+  // Avoid zeroing and copying the large history tables again on dequeue.
+  explicit LazySmpTask(const MoveOrderingTables& ordering)
+      : scratch{.ordering = ordering} {}
+
+  SearchScratch scratch;
   std::shared_ptr<LazySmpSplitPoint> split_point;
   Board board;
   MoveHistory history;
   KillerTable killers;
-  MoveOrderingTables ordering;
   bool has_history = false;
   bool has_killers = false;
   Move move{};
@@ -788,21 +792,27 @@ void execute_lazy_task(LazySmpTask& task, LazySmpThread& thread) {
     return;
   }
 
-  thread.nnue_adapter->reset(task.board);
-
-  SearchScratch scratch{};
-  scratch.retrying = task.retrying;
+  auto& scratch = task.scratch;
   scratch.history = task.has_history ? &task.history : nullptr;
   scratch.killers = task.has_killers ? &task.killers : nullptr;
   scratch.tt = ctx->tt;
-  scratch.ordering = task.ordering;
   scratch.time_manager = ctx->time_manager;
   scratch.abort_requested = task.abort_flag ? task.abort_flag : ctx->abort_flag;
   scratch.local_abort = &task.split_point->cancel_flag;
   scratch.thread = &thread;
   scratch.corr = thread.corr.get();
-  // more convenint to keep threadless implementation
-  // stash it in the scratch, don't rely on tls
+  // A queued task can expire before a helper starts it. Always notify the
+  // split point, including when we can skip the NNUE reset.
+  if (should_abort_due_to_time(scratch, 0, true)) {
+    LazySmpResult skipped{};
+    skipped.move = task.move;
+    skipped.move_number = task.move_number;
+    skipped.aborted = true;
+    skipped.child = make_aborted_result();
+    task.split_point->submit(std::move(skipped));
+    return;
+  }
+  thread.nnue_adapter->reset(task.board);
   scratch.nnue_adapter = thread.nnue_adapter.get();
 
   std::uint64_t nodes = 0;
@@ -1644,8 +1654,8 @@ SearchResult negamax(Board& board, int depth, int alpha, int beta,
         split_raw = split_point.get();
       }
 
-      auto task = std::make_unique<LazySmpTask>();
-      task->retrying = scratch.retrying;
+      auto task = std::make_unique<LazySmpTask>(scratch.ordering);
+      task->scratch.retrying = scratch.retrying;
       task->split_point = split_point;
       task->board = board;
       task->move = move;
@@ -1665,7 +1675,6 @@ SearchResult negamax(Board& board, int depth, int alpha, int beta,
       if (task->has_killers) {
         task->killers = *scratch.killers;
       }
-      task->ordering = scratch.ordering;
       task->has_parent_move = parent_move != nullptr;
       if (task->has_parent_move) {
         task->parent_move_storage = *parent_move;
