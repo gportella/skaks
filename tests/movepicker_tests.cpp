@@ -1,5 +1,6 @@
 #include "chess/board.hpp"
 #include "chess/defaults.hpp"
+#include "chess/exchange.hpp"
 #include "chess/move_ordering.hpp"
 #include "chess/move_picker.hpp"
 #include "chess/moves.hpp"
@@ -146,5 +147,38 @@ TEST(MovePickerTests, StagesYieldEveryLegalMoveExactlyOnce) {
     std::sort(actual.begin(), actual.begin() + count);
     EXPECT_TRUE(std::equal(expected.begin(), expected.begin() + count,
                            actual.begin()));
+  }
+}
+
+TEST(MovePickerTests, LoneCaptureKeepsItsScoreWhenQuietsAreAdded) {
+  using namespace chess;
+  for (const auto fen : {
+           "6k1/8/8/3p4/4P3/8/8/4K3 w - - 0 1",   // Free pawn
+           "6k1/8/2p5/3p4/4P3/8/8/4K3 w - - 0 1", // Equal trade
+           "6k1/8/2p5/3p4/4Q3/8/8/4K3 w - - 0 1"  // Losing trade
+       }) {
+    SCOPED_TRACE(fen);
+    const auto board = initial_board(fen);
+    MovePicker picker(board, board.side_to_move, nullptr, nullptr, nullptr,
+                      0, 0, nullptr, nullptr, false);
+    MoveList moves;
+    const auto count = generate_legal_moves(board, board.side_to_move, moves);
+    sort_moves(board, moves, count, 0);
+    int captures = 0;
+    for (uint16_t i = 0; i < count; ++i) {
+      const auto code = picker[i];
+      if (!move_captured(code)) {
+        continue;
+      }
+      ++captures;
+      EXPECT_EQ(code, moves[i]);
+      const auto see = static_exchange_eval(board, decode_move(code));
+      EXPECT_EQ(i == 0, see >= 0);
+      EXPECT_EQ(picker.capture_see(i), see);
+      EXPECT_EQ(picker.size(), count);
+      EXPECT_EQ(picker[i], code);
+      EXPECT_EQ(picker.capture_see(i), see);
+    }
+    EXPECT_EQ(captures, 1);
   }
 }

@@ -244,6 +244,16 @@ private:
                      const ContinuationHistoryTable* continuation,
                      const Move* parent);
   bool resolve_capture(MoveKey& key);
+  // The last capture may need no SEE for ranking. Resolve it before the
+  // stage boundary so pruning and the quiet-move merge reuse the result.
+  int staged_capture_see(uint16_t index) {
+    assert(index < ordered_count_);
+    auto& key = keys_[index];
+    if (key.see == kNotScored) {
+      resolve_capture(key);
+    }
+    return key.see;
+  }
   void order_through(uint16_t index);
   void sort_remaining();
 

@@ -148,8 +148,9 @@ bool RankedMoves::resolve_capture(MoveKey& key) {
   key.see = static_cast<int16_t>(see);
   const int mvv = mvv_lva_score(move.captured_pc, move.moving_pc);
   const int bound = key.score;
-  key.score = see <= 0 ? 80'000 + std::min(mvv, 15'000)
-                       : 1'000'000 + mvv + see * 100;
+  // Keep even exchanges ahead of ordinary quiet moves.
+  key.score = see < 0 ? 80'000 + std::min(mvv, 15'000)
+                      : 1'000'000 + mvv + see * 100;
   assert(key.score <= bound);
   return key.score < bound;
 }

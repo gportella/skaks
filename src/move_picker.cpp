@@ -152,8 +152,10 @@ uint32_t MovePicker::operator[](uint16_t index) {
     return 0;
   }
   if (stage_ == Stage::Quiets && index >= good_count_) {
-    const auto code = ranked()[index];
-    if (index == good_count_ && move_captured(code) && capture_see(index) > 0) {
+    auto& order = ranked();
+    const auto code = order[index];
+    if (index == good_count_ && move_captured(code) &&
+        order.staged_capture_see(index) > 0) {
       ++good_count_;
       return code;
     }
