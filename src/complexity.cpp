@@ -19,9 +19,8 @@ inline double safe_ratio(double numerator, double denominator) {
 } // namespace
 
 ComplexityMetrics compute_complexity(const Board& board, SideToMove stm) {
-  Board working = board;
-  uint16_t move_count = 0;
-  auto moves = generate_legal_moves(working, stm, move_count);
+  MoveList moves;
+  const auto move_count = generate_legal_moves(board, stm, moves);
 
   if (move_count == 0) {
     return ComplexityMetrics{};

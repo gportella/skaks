@@ -40,9 +40,6 @@ inline constexpr int SEE_CAPTURE_THRESHOLD = 10;
 inline constexpr int SEE_CAPTURE_MAX_VALUE = 330;
 inline constexpr std::size_t DEFAULT_HASH_MB = 512;
 
-inline constexpr uint8_t MAX_BB_UPDATE_PIECES =
-    3; // max 3 pieces change per move
-       // (castle+capture || capture promotion)
 inline constexpr std::array<int, 8> kRanks{0, 1, 2, 3, 4, 5, 6, 7};
 inline constexpr std::string_view kFiles = "abcdefgh";
 inline constexpr std::uint8_t kBoardSize = 64;

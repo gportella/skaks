@@ -520,9 +520,8 @@ std::optional<uint32_t> decode_move(uint16_t poly_move, const Board& b) {
   const OccupancyType promo = promo_occ(decode_promo(poly_move), b.side_to_move);
 
   // Validate against legal moves to avoid mismatches
-  uint16_t count = 0;
-  auto moves =
-      generate_legal_moves(const_cast<Board&>(b), b.side_to_move, count);
+  MoveList moves;
+  const auto count = generate_legal_moves(b, b.side_to_move, moves);
   for (uint16_t i = 0; i < count; ++i) {
     if (move_from(moves[i]) == from && move_to(moves[i]) == to) {
       // Promotion must match for promo moves

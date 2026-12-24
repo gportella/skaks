@@ -13,16 +13,6 @@
 
 namespace chess {
 
-// Helpers
-inline int poplsb(Bitboard& bb) {
-  // Returns index of least significant set bit and clears it
-  int idx = lsb_index(bb);
-  bb &= (bb - 1);
-  return idx;
-}
-
-namespace {} // namespace
-
 // First we get the attack bitboard for the piece on sq, then we mask out
 // friendly pieces
 
@@ -1031,6 +1021,11 @@ CastlingRights king_castle_rights(const Board& board, SideToMove stm) {
   const bool clear_king_path = (occ & mask_from(cfg.king_path)) == 0;
   const bool clear_queen_path = (occ & mask_from(cfg.queen_path)) == 0;
 
+  if (!(has_rights(allowed, cfg.king_flag) && clear_king_path) &&
+      !(has_rights(allowed, cfg.queen_flag) && clear_queen_path)) {
+    return CastlingRights::NoCastling;
+  }
+
   const auto squares_are_safe = [&](const auto& squares) {
     for (Square sq : squares) {
       if (is_square_attacked(board, static_cast<u_int8_t>(sq), enemy)) {
@@ -1040,27 +1035,14 @@ CastlingRights king_castle_rights(const Board& board, SideToMove stm) {
     return true;
   };
 
-  const auto& kings = board.king_list[to_index(stm)];
-  bool king_on_start = false;
-  for (std::uint8_t i = 0; i < kings.count; ++i) {
-    if (kings.squares[i] == cfg.king_start) {
-      king_on_start = true;
-      break;
-    }
-  }
-
-  if (!king_on_start) {
+  if (board.king_positions[to_index(stm)] != static_cast<int>(cfg.king_start)) {
     return CastlingRights::NoCastling;
   }
 
-  const auto& rooks = board.rook_list[to_index(stm)];
+  const auto rook =
+      stm == SideToMove::White ? OccupancyType::wR : OccupancyType::bR;
   const auto has_rook_at = [&](Square target) {
-    for (std::uint8_t i = 0; i < rooks.count; ++i) {
-      if (rooks.squares[i] == target) {
-        return true;
-      }
-    }
-    return false;
+    return board.pieces[to_index(target)] == rook;
   };
 
   const bool king_square_safe =

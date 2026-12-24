@@ -223,7 +223,9 @@ void AccumulatorStack::forward_update_incremental(
 
             if constexpr (std::is_same_v<FeatureSet, ThreatFeatureSet>)
             {
-                if (dp2.remove_sq != SQ_NONE
+                // A capture promotion replaces the pawn on the capture
+                // square again. Fusing by square loses distinct threats.
+                if (dp2.add_sq == SQ_NONE && dp2.remove_sq != SQ_NONE
                     && (accumulators[next].diff.threateningSqs & square_bb(dp2.remove_sq)))
                 {
                     double_inc_update(perspective, featureTransformer, ksq, accumulators[next],

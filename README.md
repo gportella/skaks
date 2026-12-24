@@ -16,6 +16,42 @@ Supports time controls (though could be better), fixed-depth or fixed-node searc
 
 ![strip top](assets/images/strip_top.png)
 
+## Root search experiments
+
+These experiments default to off. With both root ordering switches enabled
+in single-PV searches without root exclusions, the engine keeps the hash
+move first. From depth three it then prioritizes checks and promotions,
+using the previous iteration's node counts to order quiet moves. The independent
+capture switch affects static exchange evaluation (SEE) pruning in the main
+search. Quiescence keeps its own capture filters.
+
+| Switch | Search behavior |
+| --- | --- |
+| `SKAKS_ROOT_ORDER=1` | Search quiet moves that used more nodes at the previous depth earlier. |
+| `SKAKS_PRIORITIZE_CHECKS=1` | With root ordering enabled, prioritize checks and promotions after the hash move. |
+| `SKAKS_PROTECT_FORCING_CAPTURES=1` | Keep checking captures and capture promotions that would fail the main-search SEE threshold. |
+| `SKAKS_ROOT_LMR=1` | Reduce late quiet challengers by one or two plies. Repeat at full depth if they raise alpha. |
+
+The comparison script uses python-chess, one thread and a 16 MiB hash per
+engine. Its `base` variant disables all four features. Use `tactical` for the
+two ordering changes plus capture protection, `checks` for both ordering changes alone, and `forcing` for
+both ordering changes plus root reductions. Use `both` for quiet ordering plus
+reductions, or `order` and `lmr` to test them individually. To measure the additional effect
+of `SKAKS_CUTOFF_HISTORY=1`, use `--baseline forcing --variant forcing-history`.
+This updates quiet-move history on cutoffs and penalizes earlier failed quiet moves.
+Use `--baseline forcing-history --variant pv` to test a larger principal variation
+offset for interior late move reductions. This sets the candidate's UCI option
+`lmr_pv_offset` to 1.5 instead of the default 1.0, reducing promising lines less.
+
+```sh
+python scripts/compare_root_search.py build/negamax/src/skaks --variant tactical --nodes 20000 > paired.csv
+```
+
+Use `--depth 10` or `--ms 150` in place of the node limit to compare fixed
+depth or time. The default CSV suite scores the first reply after the setup
+move. For EPD best-move and avoid-move tests, try
+`--suite validation_puzzles/eigennmann_rapid_engine.epd`.
+
 ## Current version 
 
 

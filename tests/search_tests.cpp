@@ -28,6 +28,111 @@ TEST(SearchPruning, DepthSlopesPreserveBaselineAndShallowRules) {
   EXPECT_EQ(capture_floor(16, true), -100);
 }
 
+TEST(SearchRoot, ReducesOnlyLateMovesAndReservesTwoPliesForStableLeads) {
+  using chess::search_detail::root_reduction;
+  EXPECT_EQ(root_reduction(4, 20, 3), 0);
+  EXPECT_EQ(root_reduction(8, 8, 0), 0);
+  EXPECT_EQ(root_reduction(8, 9, 0), 1);
+  EXPECT_EQ(root_reduction(8, 4, 2), 0);
+  EXPECT_EQ(root_reduction(8, 5, 2), 1);
+  EXPECT_EQ(root_reduction(7, 13, 2), 1);
+  EXPECT_EQ(root_reduction(8, 13, 1), 1);
+  EXPECT_EQ(root_reduction(8, 13, 2), 2);
+}
+
+TEST(SearchRoot, ReordersQuietChallengersWithoutDisplacingTacticsOrTies) {
+  using namespace chess;
+  using enum OccupancyType;
+  const auto tt = encode_move(1, 18, wN, empty, empty, 0);
+  const auto first = encode_move(6, 21, wN, empty, empty, 0);
+  const auto capture = encode_move(3, 35, wQ, bP, empty, 0);
+  const auto second = encode_move(6, 23, wN, empty, empty, 0);
+  const auto promotion = encode_move(48, 56, wP, empty, wQ, 0);
+  const auto expensive = encode_move(12, 28, wP, empty, empty, kFlagDoublePush);
+  std::array<uint32_t, kMaxMovementCount> moves{
+      tt, first, capture, second, promotion, expensive};
+  search_detail::RootEffort effort{};
+  effort[12 * 64 + 28] = 900;
+  search_detail::order_root_quiets(moves, 6, tt, effort);
+  const std::array<uint32_t, kMaxMovementCount> expected{
+      tt, expensive, capture, first, promotion, second};
+  EXPECT_EQ(moves, expected);
+}
+
+TEST(SearchChecks, MatchesPlayedMovesAndRestoresPosition) {
+  using namespace chess;
+  for (const char* fen : {
+           "8/8/8/RPp4k/8/8/8/K7 w - c6 0 1",    // En passant opens a rank.
+           "5k2/8/8/8/8/8/8/4K2R w K - 0 1",     // Castling gives rook check.
+           "8/8/8/3k4/8/8/8/KN6 w - - 0 1",      // Knight.
+           "8/3k4/8/4P3/8/8/8/K7 w - - 0 1",     // Pawn.
+           "7k/P7/8/8/8/8/8/K7 w - - 0 1",       // Promotions.
+           "7k/8/8/8/8/8/p7/7K b - - 0 1",       // Black promotions.
+           "2r2r1k/p5p1/2R1Q2p/3pBn2/3P4/3q4/P5PP/2R3K1 b - - 0 27",
+       }) {
+    SCOPED_TRACE(fen);
+    auto board = initial_board(fen);
+    const auto key = board.position_key;
+    const auto original = board_to_fen(board);
+    uint16_t count = 0;
+    const auto moves = generate_legal_moves(board, board.side_to_move, count);
+    int checks = 0;
+    for (uint16_t i = 0; i < count; ++i) {
+      auto move = decode_move(moves[i]);
+      const auto predicted = search_detail::gives_check(board, move);
+      ASSERT_EQ(board.position_key, key);
+      ASSERT_EQ(board_to_fen(board), original);
+      const auto undo = make_move(board, move);
+      const bool actual = is_check(board, board.side_to_move);
+      undo_move(board, undo);
+      EXPECT_EQ(predicted, actual);
+      checks += actual;
+    }
+    EXPECT_GT(checks, 0);
+  }
+}
+
+TEST(SearchPruning, ProtectsCheckingCapturesAndNonCheckingPromotions) {
+  using namespace chess;
+  // Qxd7+ sacrifices the queen. Qxg4 is an ordinary capture. axb8=N
+  // promotes without checking the king on e8.
+  auto board = initial_board("1r2k3/P2p4/8/8/6p1/8/8/K2Q4 w - - 0 1");
+  const auto original = board_to_fen(board);
+  const auto key = board.position_key;
+  uint16_t count = 0;
+  const auto moves = generate_legal_moves(board, board.side_to_move, count);
+  int captures = 0;
+  for (uint16_t i = 0; i < count; ++i) {
+    const auto move = decode_move(moves[i]);
+    if (move.captured_pc == OccupancyType::empty) {
+      continue;
+    }
+    ++captures;
+    EXPECT_EQ(search_detail::forcing_capture(board, move),
+              move.captured_pc == OccupancyType::bR || move.to == 51);
+    EXPECT_EQ(board.position_key, key);
+    EXPECT_EQ(board_to_fen(board), original);
+  }
+  EXPECT_EQ(captures, 6);
+}
+
+TEST(SearchRoot, PutsChecksAfterHashMoveAndKeepsTiesStable) {
+  using namespace chess;
+  using enum OccupancyType;
+  auto board = initial_board("7k/8/8/8/8/8/8/K2Q4 w - - 0 1");
+  const auto queen = [](int to) { return encode_move(3, to, wQ, empty, empty, 0); };
+  const auto tt = queen(11); // Qd2
+  const auto quiet = queen(19); // Qd3
+  const auto file_check = queen(7); // Qh1+
+  const auto rank_check = queen(59); // Qd8+
+  std::array<uint32_t, kMaxMovementCount> moves{
+      tt, quiet, file_check, rank_check};
+  search_detail::prioritize_checks(board, moves, 4, tt);
+  const std::array<uint32_t, kMaxMovementCount> expected{
+      tt, file_check, rank_check, quiet};
+  EXPECT_EQ(moves, expected);
+}
+
 TEST(SearchPvsRetry, RetriesOnFailHigh) {
   EXPECT_TRUE(chess::search_detail::should_retry_pvs(20, 20));
   EXPECT_TRUE(chess::search_detail::should_retry_pvs(25, 20));
@@ -157,6 +262,95 @@ TEST(SearchQuiescenceTT, MateDistanceSurvivesCacheHitAtDifferentPly) {
       EXPECT_EQ(score, sign * (chess::MATE_VALUE - ply));
     }
   }
+}
+
+TEST(SearchQuiescence, DrawsStalemateEvenWhenStandPatWouldCut) {
+  for (const char* fen : {
+           "7k/5Q2/6K1/8/8/8/8/8 b - - 0 1",
+           "8/8/8/8/8/6k1/5q2/7K w - - 0 1",
+           // b2-b3 would expose the king to the rook on c2.
+           "8/8/8/8/k7/8/KPr5/7r w - - 0 1",
+       }) {
+    SCOPED_TRACE(fen);
+    auto board = chess::initial_board(fen);
+    const chess::EvaluatorFn evaluator = [](const chess::Board&,
+                                            chess::NnueAdapter*) { return 900; };
+    std::uint64_t nodes = 0;
+    EXPECT_EQ(chess::quiescence(board, -100, 100, board.side_to_move,
+                                evaluator, nullptr, nodes), 0);
+  }
+}
+
+TEST(SearchQuiescence, MatingCaptureSurvivesDeltaPruning) {
+  // After ...Qe3+ Kh1 Qxc1+ Rxc1, material alone undervalues ...Rxc1#.
+  auto board = chess::initial_board(
+      "2r2r1k/p5p1/4Q2p/3pBn2/3P4/8/P5PP/2R4K b - - 0 30");
+  const auto key = board.position_key;
+  const chess::EvaluatorFn evaluator = [](const chess::Board&,
+                                          chess::NnueAdapter*) { return 1000; };
+  std::uint64_t nodes = 0;
+  EXPECT_EQ(chess::quiescence(board, -1, 0, board.side_to_move, evaluator,
+                              nullptr, nodes), -chess::MATE_VALUE + 1);
+  EXPECT_EQ(board.position_key, key);
+}
+
+TEST(SearchQuiescence, SearchesQueenCaptureAcrossLargeAlphaGap) {
+  auto board = chess::initial_board("7k/8/8/3q4/4P3/8/8/K7 w - - 0 1");
+  const auto key = board.position_key;
+  const chess::EvaluatorFn evaluator =
+      [key](const chess::Board& current, chess::NnueAdapter*) {
+        return current.position_key == key ? -800 : 100;
+      };
+  std::uint64_t nodes = 0;
+  EXPECT_EQ(chess::quiescence(board, 0, 1, board.side_to_move, evaluator,
+                              nullptr, nodes), 100);
+  EXPECT_EQ(board.position_key, key);
+}
+
+TEST(SearchQuiescence, ReusesOnlyTheEntryEvaluationAndOrientsItForBlack) {
+  auto board = chess::initial_board("7k/8/8/3p4/4P3/8/8/K7 b - - 0 1");
+  const auto key = board.position_key;
+  int calls = 0;
+  const chess::EvaluatorFn evaluator =
+      [&](const chess::Board& current, chess::NnueAdapter*) {
+        EXPECT_NE(current.position_key, key);
+        ++calls;
+        return -80;
+      };
+  std::uint64_t nodes = 0;
+  const auto search = [&](int raw_eval) {
+    return chess::search_detail::quiescence_negamax(
+        board, -chess::INF, chess::INF, board.side_to_move, evaluator, nullptr,
+        nodes, {}, nullptr, 0, nullptr, raw_eval);
+  };
+  EXPECT_EQ(search(-100), 100); // Stand pat.
+  EXPECT_EQ(search(0), 80);     // Capture.
+  EXPECT_EQ(calls, 2);
+  EXPECT_EQ(board.position_key, key);
+}
+
+TEST(SearchQuiescence, ResolvesCheckBeforeEvaluatingAtPlyLimit) {
+  // Rxh7+ reaches the limit. The evaluator must see a legal king reply.
+  auto board = chess::initial_board("7k/7q/8/8/8/8/8/K6R w - - 0 1");
+  const auto key = board.position_key;
+  const auto saved = chess::search_params();
+  auto params = saved;
+  params.quiescence_max_ply = 1;
+  chess::set_search_params(params);
+
+  const chess::EvaluatorFn evaluator =
+      [key](const chess::Board& current, chess::NnueAdapter*) {
+        EXPECT_FALSE(chess::is_check(current, current.side_to_move));
+        return current.position_key == key ? 0 : 125;
+      };
+  std::uint64_t nodes = 0;
+  const int score = chess::quiescence(board, -chess::INF, chess::INF,
+                                      board.side_to_move, evaluator, nullptr,
+                                      nodes);
+  chess::set_search_params(saved);
+  EXPECT_EQ(score, 125);
+  EXPECT_GE(nodes, 3u);
+  EXPECT_EQ(board.position_key, key);
 }
 
 TEST(SearchQuiescence, FindsQuietMateWithoutCapturesAtThePlyLimit) {
@@ -377,4 +571,39 @@ TEST(SearchTTPolicy, ProtectedPvIgnoresScoresAndControlStillTightens) {
                               TranspositionFlag::UpperBound, 40, alpha, beta));
   EXPECT_EQ(alpha, -20);
   EXPECT_EQ(beta, 40);
+}
+
+TEST(TranspositionStorage, RoundTripsBoundsMatesAndMovesInOneCluster) {
+  using namespace chess;
+  TranspositionTable tt(4);
+  TranspositionEntry entry;
+  EXPECT_FALSE(tt.probe(0, entry));
+  const Move promo{49, 56, OccupancyType::wP, OccupancyType::bR,
+                   OccupancyType::wN, 0};
+  const Move quiet{1, 18, OccupancyType::wN, OccupancyType::empty,
+                   OccupancyType::empty, kFlagQuiet};
+  tt.store(0, 0, 0, TranspositionFlag::Exact, Move{}, 0);
+  tt.store(1, MAX_PLY, MATE_VALUE - 12, TranspositionFlag::LowerBound, promo, 12);
+  tt.store(2, 7, -MATE_VALUE + 5, TranspositionFlag::UpperBound, quiet, 5);
+  tt.store(3, 5, -127, TranspositionFlag::Exact, Move{}, 3);
+  ASSERT_TRUE(tt.probe(0, entry));
+  EXPECT_EQ(entry.depth, 0);
+  ASSERT_TRUE(tt.probe(1, entry));
+  EXPECT_EQ(entry.depth, MAX_PLY);
+  EXPECT_EQ(entry.score, MATE_VALUE);
+  EXPECT_EQ(entry.flag, TranspositionFlag::LowerBound);
+  EXPECT_EQ(entry.best_move.promo_pc, promo.promo_pc);
+  EXPECT_EQ(entry.best_move.captured_pc, promo.captured_pc);
+  ASSERT_TRUE(tt.probe(2, entry));
+  EXPECT_EQ(entry.flag, TranspositionFlag::UpperBound);
+  EXPECT_EQ(entry.score, -MATE_VALUE);
+  EXPECT_EQ(entry.best_move.flags, kFlagQuiet);
+  tt.store(3, 1, 999, TranspositionFlag::LowerBound, quiet, 0);
+  ASSERT_TRUE(tt.probe(3, entry));
+  EXPECT_EQ(entry.score, -127);
+  tt.store(4, 6, 12, TranspositionFlag::Exact, quiet, 0);
+  EXPECT_FALSE(tt.probe(0, entry));
+  EXPECT_TRUE(tt.probe(4, entry));
+  tt.clear();
+  EXPECT_FALSE(tt.probe(4, entry));
 }

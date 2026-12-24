@@ -74,16 +74,25 @@ public:
   static constexpr std::size_t kClusterSize = 4;
 
   struct Slot {
-    std::atomic<std::uint64_t> key{0};
-    Move best_move{};
-    int depth{-1};
-    int score{0};
-    TranspositionFlag flag{TranspositionFlag::None};
+    // XOR the full key with the payload so concurrent replacement
+    // normally turns an inconsistent pair of reads into a cache miss.
+    std::atomic<std::uint64_t> signature{0};
+    std::atomic<std::uint64_t> payload{0};
   };
 
   struct alignas(64) Cluster {
     std::array<Slot, kClusterSize> slots{};
   };
+
+  static_assert(sizeof(Cluster) == 64);
+
+  void prefetch(std::uint64_t key) const {
+#if defined(__GNUC__) || defined(__clang__)
+    __builtin_prefetch(&clusters_[index(key)], 0, 1);
+#else
+    (void)key;
+#endif
+  }
 
   explicit TranspositionTable(std::size_t entry_count = 1 << 16);
 

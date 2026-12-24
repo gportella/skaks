@@ -18,7 +18,7 @@ int static_exchange_eval(const Board& board, const Move& move) {
     occupancy &= ~(1ULL << captured_square);
     captured = white ? OccupancyType::bP : OccupancyType::wP;
   }
-  uint64_t attackers = get_all_attackers(board, move.to, occupancy);
+  uint64_t attackers = 0;
 
   const bool promotes = move.promo_pc != OccupancyType::empty;
   gain[d] = piece_material_magnitude(captured);
@@ -57,13 +57,21 @@ int static_exchange_eval(const Board& board, const Move& move) {
       break;
 
     occupancy ^= from_bb;
-    attackers |= get_xray_attackers(board, move.to, occupancy);
+    // The first lookup already includes sliders exposed by the mover.
+    if (d == 1) {
+      attackers = get_all_attackers(board, move.to, occupancy);
+    } else {
+      attackers |= get_xray_attackers(board, move.to, occupancy);
+    }
     attackers &= occupancy;
 
     // Reject recaptures that expose the king. Keep the target occupied
     // (a pinned piece can still slide along its pin) and exclude its
     // original occupant from the surviving enemy sliders.
-    auto candidates = attackers;
+    auto candidates = attackers & board.occupancy[to_index(stm)];
+    if (!candidates) {
+      break;
+    }
     const int king = board.king_positions[to_index(stm)];
     const auto target = 1ULL << move.to;
     while ((from_bb = get_smallest_attacker_from_mask(board, candidates, stm))) {

@@ -79,4 +79,11 @@ constexpr std::array<BishopRays, 64> build_bishop_rays() {
 
 inline constexpr std::array<BishopRays, 64> BISHOP_RAYS = build_bishop_rays();
 
+inline constexpr Bitboard queen_rays(std::size_t sq) {
+  const auto& r = ROOK_RAYS[sq];
+  const auto& b = BISHOP_RAYS[sq];
+  return r.north | r.south | r.east | r.west | b.northeast | b.northwest |
+         b.southeast | b.southwest;
+}
+
 } // namespace chess

@@ -90,10 +90,6 @@ Board parse_fen_string(std::string_view fen) {
 
   FenFields fields = split_fen(fen);
 
-  board.rook_list[0] = PieceList{};
-  board.rook_list[1] = PieceList{};
-  board.king_list[0] = PieceList{};
-  board.king_list[1] = PieceList{};
   for (char c : fields.placement) {
     if (c == '/') {
       --rank;
@@ -104,26 +100,9 @@ Board parse_fen_string(std::string_view fen) {
       // Map character to OccupancyType and set board.pieces[rank * 8 + file]
       pos = rank * 8 + file;
       board.pieces[pos] = kPieceFromChar[static_cast<unsigned char>(c)];
-      // piece list
-      if (board.pieces[pos] == OccupancyType::wP) {
-        board.pawn_list[0].squares[board.pawn_list[0].count++] =
-            static_cast<Square>(pos);
-      } else if (board.pieces[pos] == OccupancyType::bP) {
-        board.pawn_list[1].squares[board.pawn_list[1].count++] =
-            static_cast<Square>(pos);
-      } else if (board.pieces[pos] == OccupancyType::wR) {
-        board.rook_list[0].squares[board.rook_list[0].count++] =
-            static_cast<Square>(pos);
-      } else if (board.pieces[pos] == OccupancyType::bR) {
-        board.rook_list[1].squares[board.rook_list[1].count++] =
-            static_cast<Square>(pos);
-      } else if (board.pieces[pos] == OccupancyType::wK) {
-        board.king_list[0].squares[board.king_list[0].count++] =
-            static_cast<Square>(pos);
+      if (board.pieces[pos] == OccupancyType::wK) {
         board.king_positions[0] = static_cast<int>(pos);
       } else if (board.pieces[pos] == OccupancyType::bK) {
-        board.king_list[1].squares[board.king_list[1].count++] =
-            static_cast<Square>(pos);
         board.king_positions[1] = static_cast<int>(pos);
       }
 
@@ -222,7 +201,7 @@ Bitboard calculate_occupancy(const Board& board, PieceColor color) {
 }
 
 bool validate_board(const Board& board, std::string* reason) {
-  std::array<Bitboard, kPieceCount + 1> expected_bb{};
+  std::array<Bitboard, kPieceCount> expected_bb{};
   expected_bb.fill(0);
 
   Bitboard occ_w = 0;
@@ -498,8 +477,7 @@ bool is_check(const Board& b, SideToMove stm) {
 }
 
 bool has_legal_moves(Board& b, SideToMove stm) {
-  uint16_t move_count = 0;
-  generate_legal_moves(b, stm, move_count);
-  return move_count > 0;
+  MoveList moves;
+  return generate_legal_moves(b, stm, moves) > 0;
 }
 } // namespace chess

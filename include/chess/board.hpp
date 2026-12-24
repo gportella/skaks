@@ -46,29 +46,19 @@ struct SearchContext {
   }
 };
 
-struct PieceList {
-  std::array<Square, 10> squares{}; // max pawns per side is 8, rooks 2
-  std::uint8_t count{0};
-};
-
 struct Board {
-  std::array<Bitboard, kPieceCount + 1> pieces_bb = {0};
+  std::array<Bitboard, kPieceCount> pieces_bb = {0};
   std::array<OccupancyType, 64> pieces = {OccupancyType::empty};
   Bitboard occupancy[3];
-  SideToMove side_to_move = SideToMove::White;
-  CastlingRights castling_rights = CastlingRights::NoCastling;
   Bitboard ep_square = 0;
+  uint64_t position_key = 0;
   int en_passant = -1;
   int ply_count = 0;
   int fifty_move_counter = 0;
-  uint64_t position_key = 0;
-  PieceColor king_captured = PieceColor::None;
-  // TODO ==> fix this, don't like the type, I get it's to signal not defined,
-  // but unit8_t is better for checkiing later if king is under attack
   std::array<int, 2> king_positions = {-1, -1};
-  PieceList rook_list[2];
-  PieceList king_list[2];
-  PieceList pawn_list[2];
+  SideToMove side_to_move = SideToMove::White;
+  CastlingRights castling_rights = CastlingRights::NoCastling;
+  PieceColor king_captured = PieceColor::None;
   std::array<bool, 2> has_castled = {false, false};
 
   // Incremental scores (White perspective)

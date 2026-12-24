@@ -131,10 +131,9 @@ int evaluate_king_safety(const Board& board) {
   {
     const int wking_sq = board.king_positions[to_index(PieceColor::White)];
     if (wking_sq != -1) {
-      for (std::uint8_t i = 0;
-           i < board.pawn_list[to_index(PieceColor::White)].count; ++i) {
-        const auto pawn_sq =
-            board.pawn_list[to_index(PieceColor::White)].squares[i];
+      auto pawns = board.pieces_bb[static_cast<std::size_t>(Piece::wP)];
+      while (pawns) {
+        const int pawn_sq = poplsb(pawns);
         if (chebyshev_dist(to_index(pawn_sq),
                            static_cast<std::size_t>(wking_sq)) <= 2) {
           score += params.pawn_shield_bonus;
@@ -147,10 +146,9 @@ int evaluate_king_safety(const Board& board) {
   {
     const int bking_sq = board.king_positions[to_index(PieceColor::Black)];
     if (bking_sq != -1) {
-      for (std::uint8_t i = 0;
-           i < board.pawn_list[to_index(PieceColor::Black)].count; ++i) {
-        const auto pawn_sq =
-            board.pawn_list[to_index(PieceColor::Black)].squares[i];
+      auto pawns = board.pieces_bb[static_cast<std::size_t>(Piece::bP)];
+      while (pawns) {
+        const int pawn_sq = poplsb(pawns);
         if (chebyshev_dist(to_index(pawn_sq),
                            static_cast<std::size_t>(bking_sq)) <= 2) {
           score -= params.pawn_shield_bonus;
@@ -599,15 +597,15 @@ int evaluate_rook_file_control(const Board& board) {
   std::array<bool, 8> white_pawn_on_file{};
   std::array<bool, 8> black_pawn_on_file{};
 
-  const auto& white_pawns = board.pawn_list[to_index(PieceColor::White)];
-  for (std::uint8_t i = 0; i < white_pawns.count; ++i) {
-    const int sq = static_cast<int>(white_pawns.squares[i]);
+  auto white_pawns = board.pieces_bb[static_cast<std::size_t>(Piece::wP)];
+  while (white_pawns) {
+    const int sq = poplsb(white_pawns);
     const std::size_t file_idx = static_cast<std::size_t>(file_of(sq));
     white_pawn_on_file[file_idx] = true;
   }
-  const auto& black_pawns = board.pawn_list[to_index(PieceColor::Black)];
-  for (std::uint8_t i = 0; i < black_pawns.count; ++i) {
-    const int sq = static_cast<int>(black_pawns.squares[i]);
+  auto black_pawns = board.pieces_bb[static_cast<std::size_t>(Piece::bP)];
+  while (black_pawns) {
+    const int sq = poplsb(black_pawns);
     const std::size_t file_idx = static_cast<std::size_t>(file_of(sq));
     black_pawn_on_file[file_idx] = true;
   }
@@ -619,9 +617,10 @@ int evaluate_rook_file_control(const Board& board) {
 
   int score = 0;
   auto accumulate = [&](PieceColor color) {
-    const auto& rooks = board.rook_list[to_index(color)];
-    for (std::uint8_t i = 0; i < rooks.count; ++i) {
-      const int sq = static_cast<int>(rooks.squares[i]);
+    const auto rook = color == PieceColor::White ? Piece::wR : Piece::bR;
+    auto rooks = board.pieces_bb[static_cast<std::size_t>(rook)];
+    while (rooks) {
+      const int sq = poplsb(rooks);
       const std::size_t file = static_cast<std::size_t>(file_of(sq));
       const bool friendly_pawn = (color == PieceColor::White)
                                      ? white_pawn_on_file[file]
@@ -727,10 +726,11 @@ int evaluate_pawn_structure(const Board& board) {
   }
 
   auto compute_penalty = [&](PieceColor color) -> int {
-    const auto& list = board.pawn_list[to_index(color)];
+    const auto pawn = color == PieceColor::White ? Piece::wP : Piece::bP;
+    const auto pawns = board.pieces_bb[static_cast<std::size_t>(pawn)];
     std::array<int, 8> file_counts{};
-    for (std::uint8_t i = 0; i < list.count; ++i) {
-      const int sq = static_cast<int>(list.squares[i]);
+    for (auto remaining = pawns; remaining;) {
+      const int sq = poplsb(remaining);
       const int file = file_of(sq);
       ++file_counts[static_cast<std::size_t>(file)];
     }
@@ -755,11 +755,11 @@ int evaluate_pawn_structure(const Board& board) {
       }
     }
 
-    if (params.backward_pawn_penalty > 0 && list.count > 0) {
+    if (params.backward_pawn_penalty > 0 && pawns != 0) {
       const bool white = (color == PieceColor::White);
       const int dir = white ? 1 : -1;
-      for (std::uint8_t i = 0; i < list.count; ++i) {
-        const int sq = static_cast<int>(list.squares[i]);
+      for (auto remaining = pawns; remaining;) {
+        const int sq = poplsb(remaining);
         const int file = file_of(sq);
         const int rank = rank_of(sq);
         const int next_rank = rank + dir;

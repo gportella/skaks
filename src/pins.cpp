@@ -82,8 +82,7 @@ void build_pinned_map_into(const Board& board, SideToMove stm,
   reset_pin_map(pinned_map);
 
   const auto side_idx = to_index(stm);
-  if (board.king_list[side_idx].count == 0 ||
-      board.king_positions[side_idx] < 0) {
+  if (board.king_positions[side_idx] < 0) {
     return;
   }
 
@@ -93,9 +92,7 @@ void build_pinned_map_into(const Board& board, SideToMove stm,
                                      : to_index(msb_index(mask)));
   };
 
-  const bool white = (stm == SideToMove::White);
-  const u_int8_t king_sq = static_cast<u_int8_t>(
-      white ? board.king_list[0].squares[0] : board.king_list[1].squares[0]);
+  const auto king_sq = to_index(board.king_positions[side_idx]);
   const Bitboard my_occ = board.occupancy[to_index(stm)];
   const Bitboard their_occ = board.occupancy[to_index(flip_side(stm))];
 

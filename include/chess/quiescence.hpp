@@ -17,16 +17,20 @@ struct QuiescenceBudget {
   bool (*stop_requested)(void* context, std::uint64_t nodes) = nullptr;
   void* context = nullptr;
   TTScorePolicy tt_policy = TTScorePolicy::Tighten;
+  // Negamax may have just probed this exact position.
+  bool entry_tt_miss = false;
 };
 
 namespace search_detail {
 
-// The recursive search passes a side-to-move window and receives that score.
+// The window and result are side-to-move relative. An optional raw evaluator
+// result is White-relative and valid only for the entry position.
 [[nodiscard]] std::optional<int> quiescence_negamax(
     Board& board, int alpha, int beta, SideToMove stm,
     const EvaluatorFn& evaluator, NnueAdapter* nnue_adapter,
     std::uint64_t& nodes, const QuiescenceBudget& budget,
-    TranspositionTable* tt, int ply, int* max_ply);
+    TranspositionTable* tt, int ply, int* max_ply,
+    std::optional<int> raw_eval = std::nullopt);
 
 } // namespace search_detail
 

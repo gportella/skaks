@@ -22,6 +22,8 @@ void ensure_nnue_init() {
 
 void verify_incremental_matches_refresh(const Board& board,
                                         const NnueAdapter& adapter) {
+  EXPECT_EQ(adapter.in_check(board, board.side_to_move),
+            is_check(board, board.side_to_move));
   const int refresh_eval = evaluate_nnue_stockfish(board);
   const int incremental_eval = evaluate_nnue_stockfish_incremental(adapter);
   EXPECT_EQ(incremental_eval, refresh_eval) << "FEN: " << board_to_fen(board);
@@ -97,6 +99,48 @@ TEST(NnueAdapterTest, IncrementalMatchesRefreshAcrossNullMove) {
   adapter.pop_null();
   undo_null_move(board, undo);
   verify_incremental_matches_refresh(board, adapter);
+}
+
+TEST(NnueAdapterTest, CapturePromotionAndRecaptureMatchFresh) {
+  ensure_nnue_init();
+  for (auto promo : {OccupancyType::wQ, OccupancyType::wR,
+                     OccupancyType::wB, OccupancyType::wN}) {
+    Board board = initial_board(
+        "3r3r/2bP1k1p/p1P3p1/5q2/3Qp3/8/PP1K1P1P/3RR3 b - - 6 28");
+    NnueAdapter adapter(board);
+    verify_incremental_matches_refresh(board, adapter);
+    // ...Rhe8 dxe8 (promotion) Kxe8. Keep intermediate accumulators lazy.
+    for (int from : {63, 51, 53}) {
+      uint16_t count = 0;
+      const auto moves = generate_legal_moves(board, board.side_to_move, count);
+      bool found = false;
+      for (uint16_t i = 0; i < count; ++i) {
+        const auto m = decode_move(moves[i]);
+        if (m.from == from && m.to == 60 &&
+            (from != 51 || m.promo_pc == promo)) {
+          (void)make_move(board, m);
+          adapter.push_move(m);
+          found = true;
+          break;
+        }
+      }
+      ASSERT_TRUE(found);
+    }
+    verify_incremental_matches_refresh(board, adapter);
+  }
+}
+
+TEST(NnueAdapterTest, Stockfish18CentipawnsAreWhiteRelative) {
+  ensure_nnue_init();
+  // Stockfish 18 eval with the bundled networks gives +0.50 for White.
+  const auto board = initial_board(
+      "q5k1/1Rp2rb1/r1np1npp/3Npp2/2P5/1Q1P2P1/P2NPP1P/2B2RK1 w - - 5 17");
+  const auto mirrored = initial_board(
+      "2b2rk1/p2npp1p/1q1p2p1/2p5/3nPP2/R1NP1NPP/1rP2RB1/Q5K1 b - - 5 17");
+  EXPECT_EQ(evaluate_nnue_stockfish(board), 50);
+  EXPECT_EQ(evaluate_nnue_stockfish(mirrored), -50);
+  verify_incremental_matches_refresh(board, NnueAdapter(board));
+  verify_incremental_matches_refresh(mirrored, NnueAdapter(mirrored));
 }
 
 } // namespace chess

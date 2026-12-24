@@ -57,6 +57,14 @@ inline bool search_stats_enabled() {
   return enabled;
 }
 
+inline bool search_stats_print_enabled() {
+  static const bool enabled = [] {
+    const char* value = std::getenv("SKAKS_SEARCH_STATS_PRINT");
+    return value && *value;
+  }();
+  return enabled;
+}
+
 inline SearchStats& search_stats() {
   static SearchStats stats{};
   return stats;

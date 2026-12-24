@@ -19,6 +19,9 @@ public:
   NnueAdapter& operator=(NnueAdapter&&) noexcept;
 
   void reset(const Board& board);
+  // Use the checkers already computed by the incremental position when
+  // synchronized, otherwise fall back to the board.
+  bool in_check(const Board& board, SideToMove stm) const;
   void push_move(const Move& move);
   void push_null();
   void pop_move();

@@ -107,20 +107,15 @@ struct KillerTable {
 };
 
 struct Undo {
+  std::uint64_t position_key_before;
+  Bitboard ep_square_before;
+  std::array<int, 2> king_positions_before;
+  int fifty_move_counter_before;
+  int en_passant_before;
   uint16_t from;
   uint16_t to;
   uint16_t captured_sq;
-  std::array<Bitboard, MAX_BB_UPDATE_PIECES> pieces_bb = {0};
-  Bitboard occupancy[3];
-  Bitboard ep_square_before;
-  std::uint64_t position_key_before;
-  int fifty_move_counter_before;
-  int en_passant_before;
   CastlingRights castling_rights_before;
-  std::array<PieceList, 2> rook_list_before;
-  std::array<PieceList, 2> king_list_before;
-  std::array<PieceList, 2> pawn_list_before;
-  std::array<int, 2> king_positions_before;
   std::array<bool, 2> castled_before;
   PieceColor king_captured_before;
   OccupancyType captured_pc;
@@ -141,7 +136,6 @@ struct Undo {
 struct UndoNull {
   uint64_t position_key_before;
   int en_passant_before;
-  CastlingRights castling_rights_before;
   int fifty_move_counter_before;
 };
 
@@ -153,9 +147,6 @@ struct UndoSEE {
   Bitboard captured_bb_before{0};
   Bitboard promo_bb_before{0};
   Bitboard occupancy_before[3]{};
-  std::array<PieceList, 2> rook_list_before;
-  std::array<PieceList, 2> king_list_before;
-  std::array<PieceList, 2> pawn_list_before;
   std::array<int, 2> king_positions_before;
   PieceColor king_captured_before{PieceColor::None};
   OccupancyType captured_pc{OccupancyType::empty};
@@ -181,6 +172,7 @@ inline constexpr Move decode_move(uint32_t encoded_move) {
 }
 void undo_null_move(Board& b, const UndoNull& u);
 UndoNull make_null_move(Board& b);
+bool allow_null_move_outside_check(const Board& b, int depth, int min_depth);
 bool allow_null_move(Board& b, int depth, int min_depth);
 
 Undo make_move(Board& b, const Move& m);
@@ -189,9 +181,15 @@ void undo_move(Board& b, const Undo& u);
 std::array<uint32_t, kMaxMovementCount>
 generate_all_moves(const Board& board, SideToMove stm, uint16_t& move_count,
                    MoveGenType::Type type = MoveGenType::AllMoves);
-std::array<uint32_t, kMaxMovementCount>
-generate_legal_moves(Board& board, SideToMove stm, uint16_t& move_count,
-                     MoveGenType::Type type = MoveGenType::AllMoves);
+using MoveList = std::array<uint32_t, kMaxMovementCount>;
+uint16_t generate_legal_moves(const Board& board, SideToMove stm, MoveList& moves,
+                              MoveGenType::Type type = MoveGenType::AllMoves);
+// Captures and promotions only. The caller has ruled out check.
+uint16_t generate_noisy_moves_outside_check(const Board& board, SideToMove stm,
+                                            MoveList& moves);
+MoveList generate_legal_moves(const Board& board, SideToMove stm,
+                              uint16_t& move_count,
+                              MoveGenType::Type type = MoveGenType::AllMoves);
 bool is_quiet_position(Board& board, SideToMove stm);
 inline bool is_quiet_position(Board& board) {
   return is_quiet_position(board, board.side_to_move);
@@ -208,7 +206,8 @@ public:
       const ContinuationHistoryTable* continuation_heuristic = nullptr,
       const Move* parent_move = nullptr);
 
-  // Scores are fixed at construction, before the search updates history.
+  // History is sampled at construction. The board must be restored before
+  // requesting another move because SEE is evaluated on demand.
   uint32_t operator[](uint16_t index) {
     assert(index < move_count_);
     if (index >= ordered_count_) {
@@ -237,9 +236,18 @@ private:
     }
   };
 
+  friend class MovePicker;
+  void append_quiets(const MoveList& moves, uint16_t count, uint16_t prefix,
+                     const KillerTable* killers,
+                     const std::array<std::array<int, 64>, 64>* history,
+                     int ply, uint32_t counter,
+                     const ContinuationHistoryTable* continuation,
+                     const Move* parent);
+  bool resolve_capture(MoveKey& key);
   void order_through(uint16_t index);
   void sort_remaining();
 
+  const Board& board_;
   std::array<MoveKey, kMaxMovementCount> keys_;
   uint16_t move_count_;
   uint16_t ordered_count_ = 0;

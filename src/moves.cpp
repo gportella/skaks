@@ -2,6 +2,7 @@
 
 #include "chess/attack_masks.hpp"
 #include "chess/board.hpp"
+#include "chess/board_arithmetic.hpp"
 #include "chess/casteling.hpp"
 #include "chess/exchange.hpp"
 #include "chess/history.hpp"
@@ -43,6 +44,47 @@ inline int mvv_lva_score(OccupancyType captured, OccupancyType piece) {
          scores[static_cast<size_t>(piece)];
 }
 
+namespace {
+
+int quiet_score(uint32_t m, const KillerTable* killers,
+                const std::array<std::array<int, 64>, 64>* history_heuristic,
+                int ply, uint32_t counter_move_code,
+                const ContinuationHistoryTable* continuation_heuristic,
+                const Move* parent_move) {
+  int key = 100'000;
+  key += killer_priority(m, killers, ply);
+  if (history_heuristic != nullptr) {
+    const auto from = static_cast<std::size_t>(move_from(m));
+    const auto to = static_cast<std::size_t>(move_to(m));
+    key += (*history_heuristic)[from][to];
+  }
+  if (continuation_heuristic != nullptr && parent_move != nullptr &&
+      parent_move->moving_pc != OccupancyType::empty) {
+    key += continuation_heuristic->score(*parent_move, decode_move(m));
+  }
+  if (counter_move_code != 0 && m == counter_move_code) {
+    key += 30'000;
+  }
+  return key;
+}
+
+} // namespace
+
+void RankedMoves::append_quiets(
+    const MoveList& moves, uint16_t count, uint16_t prefix,
+    const KillerTable* killers,
+    const std::array<std::array<int, 64>, 64>* history, int ply,
+    uint32_t counter, const ContinuationHistoryTable* continuation,
+    const Move* parent) {
+  ordered_count_ = prefix;
+  for (uint16_t i = move_count_; i < count; ++i) {
+    const auto score = quiet_score(moves[i], killers, history, ply, counter,
+                                   continuation, parent);
+    keys_[i] = {moves[i], score, i, kNotScored};
+  }
+  move_count_ = count;
+}
+
 // Order: ttMove first, then captures by MVV-LVA + SEE, then quiets (killer
 // quiets boosted)
 RankedMoves::RankedMoves(
@@ -52,14 +94,13 @@ RankedMoves::RankedMoves(
     uint32_t counter_move_code,
     const ContinuationHistoryTable* continuation_heuristic,
     const Move* parent_move)
-    : move_count_(move_count) {
+    : board_(board), move_count_(move_count) {
   for (uint16_t i = 0; i < move_count_; ++i) {
     uint32_t m = moves[i];
     int key = 0;
-    int16_t cached_see = kNotScored;
 
     if (tt_code != 0 && m == tt_code) {
-      key = 2'000'000; // force first
+      key = std::numeric_limits<int>::max(); // reserve first for the TT move
     } else {
       const uint16_t cap_raw = move_captured(m);
       const bool is_capture =
@@ -68,36 +109,22 @@ RankedMoves::RankedMoves(
         auto cap = static_cast<OccupancyType>(cap_raw);
         auto pc = static_cast<OccupancyType>(move_piece(m));
         const int capture_score = mvv_lva_score(cap, pc);
-        const int see_gain = static_exchange_eval(board, decode_move(m));
-        if (see_gain > kNotScored &&
-            see_gain <= std::numeric_limits<int16_t>::max()) {
-          cached_see = static_cast<int16_t>(see_gain);
-        }
-        if (see_gain <= 0) {
-          key = 80'000 + std::min(capture_score, 15'000);
-        } else {
-          key = 1'000'000 + capture_score + see_gain * 100;
-        }
+        // A recapture can only lower this gain. Resolve the optimistic
+        // score when it competes for the next slot.
+        const auto promo = static_cast<OccupancyType>(move_promo(m));
+        const int gain = piece_material_magnitude(cap) +
+                         (promo == OccupancyType::empty
+                              ? 0
+                              : piece_material_magnitude(promo) -
+                                    piece_material_magnitude(pc));
+        key = 1'000'000 + capture_score + gain * 100;
       } else {
-        key = 100'000;
-        key += killer_priority(m, killers,
-                               ply); // quiet killers ahead of other quiets
-        if (history_heuristic != nullptr) {
-          const auto from = static_cast<std::size_t>(move_from(m));
-          const auto to = static_cast<std::size_t>(move_to(m));
-          key += (*history_heuristic)[from][to];
-        }
-        if (continuation_heuristic != nullptr && parent_move != nullptr &&
-            parent_move->moving_pc != OccupancyType::empty) {
-          key += continuation_heuristic->score(*parent_move, decode_move(m));
-        }
-        if (counter_move_code != 0 && m == counter_move_code) {
-          key += 30'000;
-        }
+        key = quiet_score(m, killers, history_heuristic, ply, counter_move_code,
+                          continuation_heuristic, parent_move);
       }
     }
 
-    keys_[i] = {m, key, i, cached_see};
+    keys_[i] = {m, key, i, kNotScored};
   }
 }
 
@@ -107,23 +134,49 @@ int RankedMoves::capture_see(const Board& board, uint16_t index) const {
   if (key.see != kNotScored) {
     return key.see;
   }
-  // The TT move receives its ranking without computing SEE.
+  // A TT move or the sole remaining move needs no SEE for ordering.
   return static_exchange_eval(board, decode_move(key.code));
 }
 
+bool RankedMoves::resolve_capture(MoveKey& key) {
+  if (key.see != kNotScored || !move_captured(key.code) ||
+      key.score == std::numeric_limits<int>::max()) {
+    return false;
+  }
+  const auto move = decode_move(key.code);
+  const int see = static_exchange_eval(board_, move);
+  key.see = static_cast<int16_t>(see);
+  const int mvv = mvv_lva_score(move.captured_pc, move.moving_pc);
+  const int bound = key.score;
+  key.score = see <= 0 ? 80'000 + std::min(mvv, 15'000)
+                       : 1'000'000 + mvv + see * 100;
+  assert(key.score <= bound);
+  return key.score < bound;
+}
+
 void RankedMoves::order_through(uint16_t index) {
-  if (index == 0) {
-    // The highest-ranked move comes first under MoveKey's ordering.
-    const auto first =
-        std::min_element(keys_.begin(), keys_.begin() + move_count_);
-    std::iter_swap(keys_.begin(), first);
-    ordered_count_ = 1;
+  // Most cutoffs occur in the first few moves. Beyond that point a single
+  // sort costs less than repeatedly scanning all remaining quiet moves.
+  if (index >= 3) {
+    sort_remaining();
     return;
   }
-  sort_remaining();
+  while (ordered_count_ <= index) {
+    auto begin = keys_.begin() + ordered_count_;
+    auto end = keys_.begin() + move_count_;
+    auto best = std::min_element(begin, end);
+    while (end - begin > 1 && resolve_capture(*best)) {
+      best = std::min_element(begin, end);
+    }
+    std::iter_swap(begin, best);
+    ++ordered_count_;
+  }
 }
 
 void RankedMoves::sort_remaining() {
+  for (uint16_t i = ordered_count_; i < move_count_; ++i) {
+    resolve_capture(keys_[i]);
+  }
   std::sort(keys_.begin() + ordered_count_, keys_.begin() + move_count_);
   ordered_count_ = move_count_;
 }
@@ -159,55 +212,132 @@ generate_all_moves(const Board& board, SideToMove stm, uint16_t& move_count,
   return moves;
 }
 
-std::array<uint32_t, kMaxMovementCount>
-generate_legal_moves(Board& board, SideToMove stm, uint16_t& move_count,
-                     MoveGenType::Type type) {
-  std::array<uint32_t, kMaxMovementCount> legal_moves{};
-  uint16_t legal_move_count = 0;
-  auto pseudo_moves = generate_all_moves(board, stm, move_count, type);
-  const auto side_idx = to_index(stm);
-  const int king_sq = board.king_positions[side_idx];
-  const auto king_piece =
-      stm == SideToMove::White ? OccupancyType::wK : OccupancyType::bK;
-  Bitboard origins_requiring_check = ~Bitboard{0};
-  if (stm == board.side_to_move && king_sq >= 0 && king_sq < 64 &&
-      !is_check(board, stm)) {
-    const auto& rook = ROOK_RAYS[static_cast<std::size_t>(king_sq)];
-    const auto& bishop = BISHOP_RAYS[static_cast<std::size_t>(king_sq)];
-    origins_requiring_check =
-        rook.north | rook.south | rook.east | rook.west | bishop.northeast |
-        bishop.northwest | bishop.southeast | bishop.southwest;
+namespace {
+
+// Squares strictly between aligned endpoints, or zero for a leaper check.
+constexpr Bitboard between(int from, int to) {
+  const auto& r = ROOK_RAYS[to_index(from)];
+  const auto& other = ROOK_RAYS[to_index(to)];
+  const auto& b = BISHOP_RAYS[to_index(from)];
+  const auto& opposite = BISHOP_RAYS[to_index(to)];
+  return (r.north & other.south) | (r.south & other.north) |
+         (r.east & other.west) | (r.west & other.east) |
+         (b.northeast & opposite.southwest) |
+         (b.northwest & opposite.southeast) |
+         (b.southeast & opposite.northwest) |
+         (b.southwest & opposite.northeast);
+}
+
+} // namespace
+
+uint16_t generate_legal_moves(const Board& board, SideToMove stm, MoveList& moves,
+                              MoveGenType::Type type) {
+  const int king = board.king_positions[to_index(stm)];
+  if (king < 0 || king >= 64) {
+    return 0;
+  }
+  const Bitboard friendly = board.occupancy[to_index(stm)];
+  const Bitboard enemy = board.occupancy[to_index(flip_side(stm))];
+  const Bitboard occupied = friendly | enemy;
+  const Bitboard checkers = get_all_attackers(board, king, occupied) & enemy;
+  Bitboard targets = ~Bitboard{0};
+  if (checkers) {
+    targets = std::has_single_bit(checkers)
+                  ? checkers | between(king, lsb_index(checkers))
+                  : 0;
   }
 
-  for (uint16_t i = 0; i < move_count; ++i) {
-    const auto code = pseudo_moves[i];
-    const Move m = decode_move(code);
-    // Outside check, only vacating a king ray can expose a slider attack.
-    // King moves and en passant change more than the origin on those rays.
-    if (!(origins_requiring_check & (Bitboard{1} << m.from)) &&
-        m.moving_pc != king_piece && !flag_is_ep(m.flags)) {
-      legal_moves[legal_move_count++] = code;
+  // Only a slider with exactly one friendly blocker can pin a piece.
+  const bool white = stm == SideToMove::White;
+  const auto enemy_bb = [&](Piece black, Piece light) {
+    return board.pieces_bb[static_cast<std::size_t>(white ? black : light)];
+  };
+  const auto& rays = ROOK_RAYS[to_index(king)];
+  const Bitboard straight = rays.north | rays.south | rays.east | rays.west;
+  const Bitboard all = queen_rays(to_index(king));
+  Bitboard sliders = (straight & enemy_bb(Piece::bR, Piece::wR)) |
+                     ((all ^ straight) & enemy_bb(Piece::bB, Piece::wB)) |
+                     (all & enemy_bb(Piece::bQ, Piece::wQ));
+  Bitboard pinned = 0;
+  std::array<Bitboard, 64> pin_line;
+  while (sliders) {
+    const int slider = poplsb(sliders);
+    const Bitboard line = between(king, slider);
+    const Bitboard blockers = occupied & line;
+    if ((blockers & friendly) && std::has_single_bit(blockers)) {
+      pinned |= blockers;
+      pin_line[to_index(lsb_index(blockers))] = line | bit_mask(slider);
+    }
+  }
+
+  uint16_t count = 0;
+  emit_all_moves(board, stm, moves, count, type);
+  uint16_t legal = 0;
+  for (uint16_t i = 0; i < count; ++i) {
+    const auto code = moves[i];
+    const int from = move_from(code);
+    const int to = move_to(code);
+    if (from == king) {
+      // Castling transit squares are already checked by the emitter.
+      if (get_all_attackers(board, to, occupied ^ bit_mask(king)) & enemy) {
+        continue;
+      }
+    } else if (flag_is_ep(move_flags(code))) {
+      // Both pawns disappear from their rank. The captured pawn can itself
+      // be the checker, so evaluate the resulting occupancy directly.
+      const auto captured = bit_mask(to + (white ? -8 : 8));
+      const auto after = (occupied & ~bit_mask(from) & ~captured) | bit_mask(to);
+      if (get_all_attackers(board, king, after) & enemy & ~captured) {
+        continue;
+      }
+    } else if (!(targets & bit_mask(to)) ||
+               ((pinned & bit_mask(from)) &&
+                !(pin_line[to_index(from)] & bit_mask(to)))) {
       continue;
     }
+    moves[legal++] = code;
+  }
+  return legal;
+}
 
-    Undo u = make_move(board, m);
-    if (!is_check(board, stm)) {
-      legal_moves[legal_move_count++] = code;
-    }
-    undo_move(board, u);
+uint16_t generate_noisy_moves_outside_check(const Board& board, SideToMove stm,
+                                            MoveList& moves) {
+  uint16_t move_count = 0;
+  emit_all_moves(board, stm, moves, move_count, MoveGenType::CapturesOnly);
+  // CapturesOnly includes promotions. Outside check, only an origin
+  // on a king ray, a king move or EP can expose our king.
+  const int king = board.king_positions[to_index(stm)];
+  if (king < 0 || king >= 64) {
+    return 0;
   }
-  move_count = legal_move_count;
-#ifndef NDEBUG
-  {
-    std::string reason;
-    if (!validate_board(board, &reason)) {
-      std::cerr << "validate_board failed after generate_legal_moves: " << reason
-                << " fen=" << board_to_fen(board) << "\n";
-      std::abort();
+  const auto rays = queen_rays(to_index(king)) | bit_mask(king);
+  const auto enemy = board.occupancy[to_index(flip_side(stm))];
+  const auto occupied = board.occupancy[to_index(PieceColor::Both)];
+  uint16_t legal = 0;
+  for (uint16_t i = 0; i < move_count; ++i) {
+    const auto code = moves[i];
+    const int from = move_from(code);
+    if ((rays & bit_mask(from)) || move_is_ep(code)) {
+      const int to = move_to(code);
+      const auto captured = move_is_ep(code)
+                                ? bit_mask(to + (stm == SideToMove::White ? -8 : 8))
+                                : bit_mask(to);
+      const auto after = (occupied & ~bit_mask(from) & ~captured) | bit_mask(to);
+      if (get_all_attackers(board, from == king ? to : king, after) &
+          enemy & ~captured) {
+        continue;
+      }
     }
+    moves[legal++] = code;
   }
-#endif
-  return legal_moves;
+  return legal;
+}
+
+MoveList generate_legal_moves(const Board& board, SideToMove stm,
+                              uint16_t& move_count, MoveGenType::Type type) {
+  MoveList moves{};
+  move_count = generate_legal_moves(board, stm, moves, type);
+  return moves;
 }
 
 bool is_quiet_position(Board& board, SideToMove stm) {
@@ -215,8 +345,8 @@ bool is_quiet_position(Board& board, SideToMove stm) {
     return false; // in check is never quiet
   }
 
-  uint16_t move_count = 0;
-  auto moves = generate_legal_moves(board, stm, move_count);
+  MoveList moves;
+  const auto move_count = generate_legal_moves(board, stm, moves);
   for (uint16_t i = 0; i < move_count; ++i) {
     const Move m = decode_move(moves[i]);
     const bool tactical = (m.captured_pc != OccupancyType::empty) ||
@@ -239,21 +369,55 @@ bool is_quiet_position(Board& board, SideToMove stm) {
   return true;
 }
 
+namespace {
+
+// A move and its inverse toggle the same squares. Both callers set
+// side_to_move to the mover before applying this delta.
+void toggle_bitboards(Board& b, const Undo& u) {
+  const auto side = to_index(b.side_to_move);
+  const auto enemy = to_index(flip_side(b.side_to_move));
+  const auto delta = bit_mask(u.from) | bit_mask(u.to);
+  auto& moving = b.pieces_bb[static_cast<std::size_t>(u.moving_pc) - 1];
+  if (u.promo_pc == OccupancyType::empty) {
+    moving ^= delta;
+  } else {
+    moving ^= bit_mask(u.from);
+    b.pieces_bb[static_cast<std::size_t>(u.promo_pc) - 1] ^= bit_mask(u.to);
+  }
+  b.occupancy[side] ^= delta;
+  if (u.captured_pc != OccupancyType::empty) {
+    const auto captured = bit_mask(u.captured_sq);
+    b.pieces_bb[static_cast<std::size_t>(u.captured_pc) - 1] ^= captured;
+    b.occupancy[enemy] ^= captured;
+  }
+  b.occupancy[to_index(PieceColor::Both)] = b.occupancy[0] | b.occupancy[1];
+}
+
+void move_castling_rook(Board& b, uint8_t flags, bool reverse) {
+  const auto side = to_index(b.side_to_move);
+  const auto& cfg = kCastlingSideConfigs[side];
+  const bool short_side = flag_is_castle(flags);
+  auto from = short_side ? cfg.rook_kingside_start : cfg.rook_queenside_start;
+  auto to = short_side ? cfg.rook_kingside_target : cfg.rook_queenside_target;
+  if (reverse) {
+    std::swap(from, to);
+  }
+  const auto rook = b.side_to_move == SideToMove::White ? OccupancyType::wR
+                                                        : OccupancyType::bR;
+  const auto delta = bit_mask(from) | bit_mask(to);
+  b.pieces_bb[static_cast<std::size_t>(rook) - 1] ^= delta;
+  b.occupancy[side] ^= delta;
+  b.occupancy[to_index(PieceColor::Both)] ^= delta;
+  b.pieces[to_index(from)] = OccupancyType::empty;
+  b.pieces[to_index(to)] = rook;
+}
+
+} // namespace
+
 Undo make_move(Board& b, const Move& m) {
-  const bool white = (b.side_to_move == SideToMove::White);
-  const Square king_rook =
-      kCastlingSideConfigs[to_index(b.side_to_move)].rook_kingside_start;
-  const Square queen_rook =
-      kCastlingSideConfigs[to_index(b.side_to_move)].rook_queenside_start;
-  const Square king_target = kCastlingSideConfigs[to_index(b.side_to_move)]
-                                 .king_kingside_target; // used for short castle
-  const Square queen_target = kCastlingSideConfigs[to_index(b.side_to_move)]
-                                  .king_queenside_target; // used for long castle
-  const Square rook_kingside_target =
-      kCastlingSideConfigs[to_index(b.side_to_move)]
-          .rook_kingside_target; // used for short castle
-  const Square rook_queenside_target =
-      kCastlingSideConfigs[to_index(b.side_to_move)].rook_queenside_target;
+  const bool white = b.side_to_move == SideToMove::White;
+  const auto mover_index = to_index(b.side_to_move);
+  const auto enemy_index = to_index(flip_side(b.side_to_move));
   Undo undo;
   if (b.side_to_move == SideToMove::Black) {
     ++b.ply_count;
@@ -276,11 +440,6 @@ Undo make_move(Board& b, const Move& m) {
   if (undo.was_en_passant) {
     undo.captured_pc = white ? OccupancyType::bP : OccupancyType::wP;
   }
-  std::copy(std::begin(b.occupancy), std::end(b.occupancy),
-            std::begin(undo.occupancy));
-  undo.rook_list_before = {b.rook_list[0], b.rook_list[1]};
-  undo.king_list_before = {b.king_list[0], b.king_list[1]};
-  undo.pawn_list_before = {b.pawn_list[0], b.pawn_list[1]};
   undo.king_positions_before = b.king_positions;
   undo.castled_before = b.has_castled;
   undo.king_captured_before = b.king_captured;
@@ -294,13 +453,6 @@ Undo make_move(Board& b, const Move& m) {
   undo.pst_endgame_score_before = b.pst_endgame_score;
   undo.phase_before = b.phase;
 
-  const auto mover_index = to_index(b.side_to_move);
-  const auto enemy_index = to_index(flip_side(b.side_to_move));
-  const Square from_sq = static_cast<Square>(m.from);
-  const Square to_sq = static_cast<Square>(m.to);
-  const auto from_idx = to_index(m.from);
-  const auto to_idx = to_index(m.to);
-  const auto captured_idx = to_index(undo.captured_sq);
   const auto& mg_tables = midgame_pst();
   const auto& eg_tables = endgame_pst();
 
@@ -338,217 +490,39 @@ Undo make_move(Board& b, const Move& m) {
 
   // 4. Handle Castling (Rook move)
   if (undo.was_castling) {
-    Square rook_from = flag_is_castle(m.flags) ? king_rook : queen_rook;
-    Square rook_to =
-        flag_is_castle(m.flags) ? rook_kingside_target : rook_queenside_target;
+    const auto& cfg = kCastlingSideConfigs[mover_index];
+    const bool short_side = flag_is_castle(m.flags);
+    const auto rook_from = short_side ? cfg.rook_kingside_start
+                                      : cfg.rook_queenside_start;
+    const auto rook_to = short_side ? cfg.rook_kingside_target
+                                    : cfg.rook_queenside_target;
     OccupancyType rook = white ? OccupancyType::wR : OccupancyType::bR;
 
     update_score(rook, static_cast<int>(to_index(rook_from)), false);
     update_score(rook, static_cast<int>(to_index(rook_to)), true);
   }
-#else
-  const auto mover_index = to_index(b.side_to_move);
-  const auto enemy_index = to_index(flip_side(b.side_to_move));
-  const Square from_sq = static_cast<Square>(m.from);
-  const Square to_sq = static_cast<Square>(m.to);
-  const auto from_idx = to_index(m.from);
-  const auto to_idx = to_index(m.to);
-  const auto captured_idx = to_index(undo.captured_sq);
 #endif
 
-  b.pieces[from_idx] = OccupancyType::empty;
+  assert(b.pieces[m.from] == m.moving_pc);
+  assert(b.pieces[undo.captured_sq] == undo.captured_pc);
+  toggle_bitboards(b, undo);
+  b.pieces[m.from] = OccupancyType::empty;
   if (undo.was_en_passant) {
-    b.pieces[captured_idx] = OccupancyType::empty;
+    b.pieces[undo.captured_sq] = OccupancyType::empty;
   }
-  b.pieces[to_idx] =
-      (m.promo_pc != OccupancyType::empty) &&
-              (m.moving_pc == (white ? OccupancyType::wP : OccupancyType::bP))
-          ? m.promo_pc
-          : m.moving_pc;
-
-  // TODO: move bitboards updates to functions
-  auto update_piece_square = [](PieceList& list, Square from, Square to) {
-    for (std::uint8_t i = 0; i < list.count; ++i) {
-      if (list.squares[i] == from) {
-        list.squares[i] = to;
-        return;
-      }
-    }
-  };
-
-  auto remove_piece_square = [](PieceList& list, Square sq) {
-    for (std::uint8_t i = 0; i < list.count; ++i) {
-      if (list.squares[i] == sq) {
-        list.squares[i] = list.squares[list.count - 1];
-        --list.count;
-        return;
-      }
-    }
-  };
-
-  auto add_piece_square = [](PieceList& list, Square sq) {
-    if (list.count < list.squares.size()) {
-      list.squares[list.count++] = sq;
-    }
-  };
-
+  b.pieces[m.to] = m.promo_pc == OccupancyType::empty ? m.moving_pc : m.promo_pc;
   if (m.moving_pc == OccupancyType::wK || m.moving_pc == OccupancyType::bK) {
     b.king_positions[mover_index] = m.to;
-    update_piece_square(b.king_list[mover_index], from_sq, to_sq);
   }
-  if (m.moving_pc == OccupancyType::wR || m.moving_pc == OccupancyType::bR) {
-    update_piece_square(b.rook_list[mover_index], from_sq, to_sq);
+  if (undo.captured_pc == OccupancyType::wK ||
+      undo.captured_pc == OccupancyType::bK) {
+    b.king_positions[enemy_index] = -1;
+    b.king_captured = piece_color(undo.captured_pc);
   }
-  if (m.moving_pc == OccupancyType::wP || m.moving_pc == OccupancyType::bP) {
-    if (m.promo_pc == OccupancyType::empty) {
-      update_piece_square(b.pawn_list[mover_index], from_sq, to_sq);
-    }
-  }
-
-  // normal capture, could be en passant or regular capture
-  if ((m.promo_pc == OccupancyType::empty) &&
-      (undo.captured_pc != OccupancyType::empty)) {
-    // 0 is the moving piece, 1 is the captured piece or the rook in castling
-    undo.pieces_bb[0] =
-        b.pieces_bb[static_cast<std::size_t>(undo.captured_pc) - 1];
-    undo.pieces_bb[1] = b.pieces_bb[static_cast<std::size_t>(m.moving_pc) - 1];
-
-    // bitboard updates, including occupancy updates
-    // remove bit from the captured piece, remove from the "from" square, add to
-    // the "to" square
-    clear_bit(b.pieces_bb[static_cast<std::size_t>(undo.captured_pc) - 1],
-              undo.captured_sq);
-    clear_bit(b.occupancy[enemy_index], undo.captured_sq);
-    clear_bit(b.pieces_bb[static_cast<std::size_t>(m.moving_pc) - 1], m.from);
-    clear_bit(b.occupancy[mover_index], m.from);
-    set_bit(b.pieces_bb[static_cast<std::size_t>(m.moving_pc) - 1], m.to);
-    set_bit(b.occupancy[mover_index], m.to);
-
-    remove_piece_square(b.rook_list[enemy_index],
-                        static_cast<Square>(undo.captured_sq));
-    remove_piece_square(b.pawn_list[enemy_index],
-                        static_cast<Square>(undo.captured_sq));
-    remove_piece_square(b.king_list[enemy_index],
-                        static_cast<Square>(undo.captured_sq));
-
-    if (undo.captured_pc == OccupancyType::wK ||
-        undo.captured_pc == OccupancyType::bK) {
-      b.king_positions[enemy_index] = -1;
-      b.king_captured = (undo.captured_pc == OccupancyType::wK)
-                            ? PieceColor::White
-                            : PieceColor::Black;
-    }
-
-  }
-  // castling 0 is king, 1 is the rook
-  else if ((flag_is_castle(m.flags) || flag_is_long_castle(m.flags)) &&
-           (m.captured_pc == OccupancyType::empty)) // redundant check but ok...
-  {
-    undo.pieces_bb[0] = b.pieces_bb[static_cast<std::size_t>(m.moving_pc) - 1];
-    undo.pieces_bb[1] =
-        b.pieces_bb[static_cast<std::size_t>(white ? OccupancyType::wR
-                                                   : OccupancyType::bR) -
-                    1]; // Assuming rook is involved
-
-    // bitboard updates, including occupancy updates
-    // remove king and rook from their original squares, add to their new squares
-    clear_bit(b.pieces_bb[static_cast<std::size_t>(m.moving_pc) - 1], m.from);
-    clear_bit(b.occupancy[mover_index], m.from);
-    clear_bit(b.pieces_bb[static_cast<std::size_t>(white ? OccupancyType::wR
-                                                         : OccupancyType::bR) -
-                          1],
-              flag_is_castle(m.flags) ? king_rook : queen_rook);
-    clear_bit(b.occupancy[mover_index],
-              flag_is_castle(m.flags) ? king_rook : queen_rook);
-
-    set_bit(b.pieces_bb[static_cast<std::size_t>(m.moving_pc) - 1],
-            flag_is_castle(m.flags) ? king_target : queen_target);
-    set_bit(b.occupancy[mover_index],
-            flag_is_castle(m.flags) ? king_target : queen_target);
-    set_bit(b.pieces_bb[static_cast<std::size_t>(white ? OccupancyType::wR
-                                                       : OccupancyType::bR) -
-                        1],
-            flag_is_castle(m.flags) ? (rook_kingside_target)
-                                    : (rook_queenside_target));
-    set_bit(b.occupancy[mover_index], flag_is_castle(m.flags)
-                                          ? (rook_kingside_target)
-                                          : (rook_queenside_target));
-
-    const Square rook_from = flag_is_castle(m.flags) ? king_rook : queen_rook;
-    const Square rook_to =
-        flag_is_castle(m.flags) ? rook_kingside_target : rook_queenside_target;
-    b.pieces[to_index(rook_from)] = OccupancyType::empty;
-    b.pieces[to_index(rook_to)] = white ? OccupancyType::wR : OccupancyType::bR;
-
-    // update rook list to reflect the single rook that moved
-    update_piece_square(b.rook_list[mover_index], rook_from, rook_to);
-
+  if (undo.was_castling) {
+    move_castling_rook(b, m.flags, false);
     b.has_castled[mover_index] = true;
-
   }
-  // promotion with no capture, 0 is the pawn, 1 is the promoted piece
-  else if ((m.promo_pc != OccupancyType::empty) &&
-           (m.captured_pc == OccupancyType::empty)) {
-    undo.pieces_bb[0] = b.pieces_bb[static_cast<std::size_t>(m.moving_pc) - 1];
-    undo.pieces_bb[1] = b.pieces_bb[static_cast<std::size_t>(m.promo_pc) - 1];
-
-    clear_bit(b.pieces_bb[static_cast<std::size_t>(m.moving_pc) - 1], m.from);
-    clear_bit(b.occupancy[mover_index], m.from);
-    set_bit(b.pieces_bb[static_cast<std::size_t>(m.promo_pc) - 1], m.to);
-    set_bit(b.occupancy[mover_index], m.to);
-    remove_piece_square(b.pawn_list[mover_index], from_sq);
-    if (m.promo_pc == OccupancyType::wR || m.promo_pc == OccupancyType::bR) {
-      add_piece_square(b.rook_list[mover_index], to_sq);
-    }
-
-  }
-  // promotion with capture
-  else if (m.promo_pc != OccupancyType::empty) {
-    // 0 is the pawn being promoted, 1 capture piece, 2 is the promoted piece
-    undo.pieces_bb[0] =
-        b.pieces_bb[static_cast<std::size_t>(undo.captured_pc) - 1];
-    undo.pieces_bb[1] = b.pieces_bb[static_cast<std::size_t>(m.moving_pc) - 1];
-    undo.pieces_bb[2] = b.pieces_bb[static_cast<std::size_t>(m.promo_pc) - 1];
-
-    // bitboard updates
-    clear_bit(b.pieces_bb[static_cast<std::size_t>(undo.captured_pc) - 1],
-              undo.captured_sq);
-    clear_bit(b.occupancy[enemy_index], undo.captured_sq);
-    clear_bit(b.pieces_bb[static_cast<std::size_t>(m.moving_pc) - 1], m.from);
-    clear_bit(b.occupancy[mover_index], m.from);
-    set_bit(b.pieces_bb[static_cast<std::size_t>(m.promo_pc) - 1], m.to);
-    set_bit(b.occupancy[mover_index], m.to);
-    remove_piece_square(b.pawn_list[mover_index], from_sq);
-    remove_piece_square(b.rook_list[enemy_index],
-                        static_cast<Square>(undo.captured_sq));
-    remove_piece_square(b.pawn_list[enemy_index],
-                        static_cast<Square>(undo.captured_sq));
-    remove_piece_square(b.king_list[enemy_index],
-                        static_cast<Square>(undo.captured_sq));
-    if (undo.captured_pc == OccupancyType::wK ||
-        undo.captured_pc == OccupancyType::bK) {
-      b.king_positions[enemy_index] = -1;
-      b.king_captured = (undo.captured_pc == OccupancyType::wK)
-                            ? PieceColor::White
-                            : PieceColor::Black;
-    }
-    if (m.promo_pc == OccupancyType::wR || m.promo_pc == OccupancyType::bR) {
-      add_piece_square(b.rook_list[mover_index], to_sq);
-    }
-  }
-  // quiet move
-  else {
-    undo.pieces_bb[0] = b.pieces_bb[static_cast<std::size_t>(m.moving_pc) - 1];
-    // bitboard updates
-    clear_bit(b.pieces_bb[static_cast<std::size_t>(m.moving_pc) - 1], m.from);
-    clear_bit(b.occupancy[mover_index], m.from);
-    set_bit(b.pieces_bb[static_cast<std::size_t>(m.moving_pc) - 1], m.to);
-    set_bit(b.occupancy[mover_index], m.to);
-  }
-
-  b.occupancy[to_index(PieceColor::Both)] =
-      b.occupancy[to_index(PieceColor::White)] |
-      b.occupancy[to_index(PieceColor::Black)];
 
   b.fifty_move_counter =
       (m.moving_pc == OccupancyType::wP || m.moving_pc == OccupancyType::bP ||
@@ -584,58 +558,22 @@ Undo make_move(Board& b, const Move& m) {
   return undo;
 }
 
+bool allow_null_move_outside_check(const Board& b, int depth, int min_depth) {
+  if (depth < min_depth || b.king_captured != PieceColor::None ||
+      b.fifty_move_counter < 2) {
+    return false;
+  }
+  const bool white = b.side_to_move == SideToMove::White;
+  const auto pawns = b.pieces_bb[static_cast<std::size_t>(
+      white ? Piece::wP : Piece::bP)];
+  const auto king = b.pieces_bb[static_cast<std::size_t>(
+      white ? Piece::wK : Piece::bK)];
+  return pawns && (b.occupancy[to_index(b.side_to_move)] & ~(pawns | king));
+}
+
 bool allow_null_move(Board& b, int depth, int min_depth) {
-  if (depth < min_depth) {
-    return false;
-  }
-
-  if (b.king_captured != PieceColor::None) {
-    return false;
-  }
-
-  if (is_check(b, b.side_to_move)) {
-    return false;
-  }
-
-  if (b.fifty_move_counter < 2) {
-    return false;
-  }
-
-  const std::size_t pawn_index =
-      (b.side_to_move == SideToMove::White)
-          ? static_cast<std::size_t>(OccupancyType::wP) - 1
-          : static_cast<std::size_t>(OccupancyType::bP) - 1;
-  const bool has_pawn = b.pieces_bb[pawn_index] != 0ULL;
-  if (!has_pawn) {
-    return false;
-  }
-
-  Bitboard non_pawn_material = 0ULL;
-  if (b.side_to_move == SideToMove::White) {
-    non_pawn_material |=
-        b.pieces_bb[static_cast<std::size_t>(OccupancyType::wN) - 1];
-    non_pawn_material |=
-        b.pieces_bb[static_cast<std::size_t>(OccupancyType::wB) - 1];
-    non_pawn_material |=
-        b.pieces_bb[static_cast<std::size_t>(OccupancyType::wR) - 1];
-    non_pawn_material |=
-        b.pieces_bb[static_cast<std::size_t>(OccupancyType::wQ) - 1];
-  } else {
-    non_pawn_material |=
-        b.pieces_bb[static_cast<std::size_t>(OccupancyType::bN) - 1];
-    non_pawn_material |=
-        b.pieces_bb[static_cast<std::size_t>(OccupancyType::bB) - 1];
-    non_pawn_material |=
-        b.pieces_bb[static_cast<std::size_t>(OccupancyType::bR) - 1];
-    non_pawn_material |=
-        b.pieces_bb[static_cast<std::size_t>(OccupancyType::bQ) - 1];
-  }
-
-  if (non_pawn_material == 0ULL) {
-    return false;
-  }
-
-  return true;
+  return allow_null_move_outside_check(b, depth, min_depth) &&
+         !is_check(b, b.side_to_move);
 }
 
 UndoNull make_null_move(Board& b) {
@@ -674,6 +612,7 @@ void undo_null_move(Board& b, const UndoNull& u) {
   b.position_key = u.position_key_before;
   b.fifty_move_counter = u.fifty_move_counter_before;
   b.en_passant = u.en_passant_before;
+  b.ep_square = b.en_passant < 0 ? 0 : bit_mask(b.en_passant);
 
   // Switch side to move back
   b.side_to_move = flip_side(b.side_to_move);
@@ -684,6 +623,9 @@ void undo_null_move(Board& b, const UndoNull& u) {
 
 int update_castling_rights(Board& b, const Move& m) {
   int mask = to_mask(b.castling_rights);
+  if (!mask) {
+    return 0;
+  }
 
   // 1) King moves: lose both rights for that side
   if (m.moving_pc == OccupancyType::wK) {
@@ -733,21 +675,6 @@ void undo_move(Board& b, const Undo& u) {
   if (b.side_to_move == SideToMove::Black) {
     --b.ply_count;
   }
-  const bool white = (b.side_to_move == SideToMove::White);
-  const Square king_rook =
-      kCastlingSideConfigs[to_index(b.side_to_move)].rook_kingside_start;
-  const Square queen_rook =
-      kCastlingSideConfigs[to_index(b.side_to_move)].rook_queenside_start;
-  const Square king_target = kCastlingSideConfigs[to_index(b.side_to_move)]
-                                 .king_kingside_target; // used for short castle
-  const Square queen_target = kCastlingSideConfigs[to_index(b.side_to_move)]
-                                  .king_queenside_target; // used for long castle
-  const Square rook_kingside_target =
-      kCastlingSideConfigs[to_index(b.side_to_move)]
-          .rook_kingside_target; // used for short castle
-  const Square rook_queenside_target =
-      kCastlingSideConfigs[to_index(b.side_to_move)].rook_queenside_target;
-
   // Restore position key and board state
   b.position_key = u.position_key_before;
   b.fifty_move_counter = u.fifty_move_counter_before;
@@ -764,111 +691,16 @@ void undo_move(Board& b, const Undo& u) {
   b.phase = u.phase_before;
 #endif
 
-  std::copy(std::begin(u.occupancy), std::end(u.occupancy),
-            std::begin(b.occupancy));
-  b.rook_list[0] = u.rook_list_before[0];
-  b.rook_list[1] = u.rook_list_before[1];
-  b.king_list[0] = u.king_list_before[0];
-  b.king_list[1] = u.king_list_before[1];
-  b.pawn_list[0] = u.pawn_list_before[0];
-  b.pawn_list[1] = u.pawn_list_before[1];
+  toggle_bitboards(b, u);
   b.king_positions = u.king_positions_before;
   b.king_captured = u.king_captured_before;
-  if (u.moving_pc != OccupancyType::empty) {
-    b.pieces[u.from] = u.moving_pc;
-  }
-
-  if (u.was_en_passant) {
+  b.pieces[u.from] = u.moving_pc;
+  b.pieces[u.to] = OccupancyType::empty;
+  if (u.captured_pc != OccupancyType::empty) {
     b.pieces[u.captured_sq] = u.captured_pc;
-    b.pieces[u.to] = OccupancyType::empty;
-  } else {
-    b.pieces[u.to] = u.captured_pc;
   }
-  // bring back bitboards
-  // normal capture, could be en passant or regular capture
-  if ((u.promo_pc == OccupancyType::empty) &&
-      (u.captured_pc != OccupancyType::empty)) {
-    // 0 is the moving piece, 1 is the captured piece or the rook in castling
-
-    b.pieces_bb[static_cast<std::size_t>(u.captured_pc) - 1] = u.pieces_bb[0];
-    b.pieces_bb[static_cast<std::size_t>(u.moving_pc) - 1] = u.pieces_bb[1];
-
-    // bitboard updates
-    // set bit to the from, remove from the "to" square, add back to the captured
-    // square
-    clear_bit(b.pieces_bb[static_cast<std::size_t>(u.moving_pc) - 1], u.to);
-    set_bit(b.pieces_bb[static_cast<std::size_t>(u.moving_pc) - 1], u.from);
-    set_bit(b.pieces_bb[static_cast<std::size_t>(u.captured_pc) - 1],
-            u.captured_sq);
-
-  }
-  // castling 0 is king, 1 is the rook
-  else if ((flag_is_castle(u.flags) || flag_is_long_castle(u.flags)) &&
-           (u.captured_pc == OccupancyType::empty)) // redundant check but ok...
-  {
-
-    b.pieces_bb[static_cast<std::size_t>(u.moving_pc) - 1] = u.pieces_bb[0];
-    b.pieces_bb[static_cast<std::size_t>(white ? OccupancyType::wR
-                                               : OccupancyType::bR) -
-                1] = u.pieces_bb[1];
-
-    // bitboard updates
-    // set king and rook back to their original squares, remove from their new
-    // squares
-    clear_bit(b.pieces_bb[static_cast<std::size_t>(u.moving_pc) - 1],
-              flag_is_castle(u.flags) ? king_target : queen_target);
-    clear_bit(b.pieces_bb[static_cast<std::size_t>(white ? OccupancyType::wR
-                                                         : OccupancyType::bR) -
-                          1],
-              flag_is_castle(u.flags) ? rook_kingside_target
-                                      : rook_queenside_target);
-    set_bit(b.pieces_bb[static_cast<std::size_t>(u.moving_pc) - 1], u.from);
-    set_bit(b.pieces_bb[static_cast<std::size_t>(white ? OccupancyType::wR
-                                                       : OccupancyType::bR) -
-                        1],
-            flag_is_castle(u.flags) ? king_rook : queen_rook);
-
-    const Square rook_from = flag_is_castle(u.flags) ? king_rook : queen_rook;
-    const Square rook_to =
-        flag_is_castle(u.flags) ? rook_kingside_target : rook_queenside_target;
-    b.pieces[to_index(rook_to)] = OccupancyType::empty;
-    b.pieces[to_index(rook_from)] =
-        white ? OccupancyType::wR : OccupancyType::bR;
-
-  }
-  // promotion with no capture, 0 is the pawn, 1 is the promoted piece
-  else if ((u.promo_pc != OccupancyType::empty) &&
-           (u.captured_pc == OccupancyType::empty)) {
-    b.pieces_bb[static_cast<std::size_t>(u.moving_pc) - 1] = u.pieces_bb[0];
-    b.pieces_bb[static_cast<std::size_t>(u.promo_pc) - 1] = u.pieces_bb[1];
-
-    // reset promoted piece back to a pawn
-    clear_bit(b.pieces_bb[static_cast<std::size_t>(u.promo_pc) - 1], u.to);
-    set_bit(b.pieces_bb[static_cast<std::size_t>(u.moving_pc) - 1], u.from);
-
-  }
-  // promotion with capture
-  else if (u.promo_pc != OccupancyType::empty) {
-    // 0 is the pawn being promoted, 1 capture piece, 2 is the promoted piece
-    b.pieces_bb[static_cast<std::size_t>(u.captured_pc) - 1] = u.pieces_bb[0];
-    b.pieces_bb[static_cast<std::size_t>(u.moving_pc) - 1] = u.pieces_bb[1];
-    b.pieces_bb[static_cast<std::size_t>(u.promo_pc) - 1] = u.pieces_bb[2];
-
-    // bitboard updates
-    // set bit to the from pawn, set bit to the captured piece, remove promoted
-    // piece from to square
-    clear_bit(b.pieces_bb[static_cast<std::size_t>(u.promo_pc) - 1], u.to);
-    set_bit(b.pieces_bb[static_cast<std::size_t>(u.moving_pc) - 1], u.from);
-    set_bit(b.pieces_bb[static_cast<std::size_t>(u.captured_pc) - 1],
-            u.captured_sq);
-  }
-  //
-  else {
-    // quite move
-    b.pieces_bb[static_cast<std::size_t>(u.moving_pc) - 1] = u.pieces_bb[0];
-    // bitboard updates
-    clear_bit(b.pieces_bb[static_cast<std::size_t>(u.moving_pc) - 1], u.to);
-    set_bit(b.pieces_bb[static_cast<std::size_t>(u.moving_pc) - 1], u.from);
+  if (u.was_castling) {
+    move_castling_rook(b, u.flags, true);
   }
 
 #ifndef NDEBUG

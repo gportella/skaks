@@ -1,8 +1,11 @@
 #include "chess/quiescence.hpp"
 
+#include "chess/attack_masks.hpp"
 #include "chess/moves.hpp"
 #include "chess/piece_values.hpp"
+#include "chess/ray_tables.hpp"
 #include "chess/score.hpp"
+#include "chess/search_detail.hpp"
 #include "chess/search_params.hpp"
 #include "chess/search_stats.hpp"
 
@@ -29,27 +32,39 @@ inline int capture_gain(const Move& move) {
 uint16_t collect_quiet_checks(Board& board, SideToMove stm,
                               std::array<uint32_t, kMaxMovementCount>& out,
                               uint16_t max_checks) {
-  uint16_t pseudo_count = 0;
-  auto pseudo = generate_all_moves(board, stm, pseudo_count);
+  const auto count = generate_legal_moves(board, stm, out,
+                                          MoveGenType::QuietMovesOnly);
   uint16_t kept = 0;
-  for (uint16_t i = 0; i < pseudo_count && kept < max_checks; ++i) {
-    Move move = decode_move(pseudo[i]);
-    const bool is_capture = move.captured_pc != OccupancyType::empty;
-    const bool is_promo = move.promo_pc != OccupancyType::empty;
-    if (is_capture || is_promo) {
-      continue;
-    }
-
-    const Undo undo = make_move(board, move);
-    const bool legal_check = !is_check(board, stm) &&
-                             is_check(board, board.side_to_move);
-    undo_move(board, undo);
-
-    if (legal_check) {
-      out[kept++] = pseudo[i];
+  for (uint16_t i = 0; i < count && kept < max_checks; ++i) {
+    if (search_detail::gives_check(board, decode_move(out[i]))) {
+      out[kept++] = out[i];
     }
   }
   return kept;
+}
+
+// Outside check a pawn off the king's rays cannot be pinned. One free
+// push proves mobility without generating all quiet moves at every leaf.
+bool has_move_outside_check(Board& board, SideToMove stm) {
+  const bool white = stm == SideToMove::White;
+  const auto king = board.king_positions[white ? 0 : 1];
+  const auto pawn = white ? Piece::wP : Piece::bP;
+  const auto mobile = board.pieces_bb[static_cast<std::size_t>(pawn)] &
+                      ~queen_rays(static_cast<std::size_t>(king));
+  const auto pushes = white ? mobile << 8 : mobile >> 8;
+  const auto occupied = board.occupancy[static_cast<std::size_t>(PieceColor::Both)];
+  if (pushes & ~occupied) {
+    return true;
+  }
+  const auto knight = white ? Piece::wN : Piece::bN;
+  auto knights = board.pieces_bb[static_cast<std::size_t>(knight)] &
+                 ~queen_rays(to_index(king));
+  while (knights) {
+    if (KNIGHT_ATTACKS[to_index(poplsb(knights))] & ~board.occupancy[to_index(stm)]) {
+      return true;
+    }
+  }
+  return has_legal_moves(board, stm);
 }
 
 // Extend the search in noisy positions to avoid the horizon effect.
@@ -57,7 +72,8 @@ std::optional<int> quiescence_impl(
     Board& board, int alpha, int beta, SideToMove stm,
     const EvaluatorFn& evaluator, NnueAdapter* nnue_adapter,
     std::uint64_t& nodes, TranspositionTable* tt, int ply, int entry_ply,
-    int* max_ply, const QuiescenceBudget& budget) {
+    int* max_ply, const QuiescenceBudget& budget,
+    std::optional<int> raw_eval = std::nullopt) {
   constexpr std::uint64_t kStopCheckMask = 63;
   if ((budget.node_limit > 0 && nodes >= budget.node_limit) ||
       ((nodes & kStopCheckMask) == 0 && budget.stop_requested &&
@@ -79,11 +95,27 @@ std::optional<int> quiescence_impl(
   // The tactical extension has its own ply budget. Keep the absolute ply
   // for mate scores, transposition table entries, and selective depth.
   const auto mate_score = [ply] { return normalize_mate_score(-MATE_VALUE, ply); };
-  if (ply - entry_ply >= sparams.quiescence_max_ply) {
-    if (is_check(board, stm) && !has_legal_moves(board, stm)) {
-      return mate_score();
+  const auto static_score = [&] {
+    return orient_score(stm, raw_eval ? *raw_eval : evaluator(board, nnue_adapter));
+  };
+  const int qply = ply - entry_ply;
+  const int limit = std::max(0, sparams.quiescence_max_ply);
+  const auto checked = [&] {
+    return nnue_adapter ? nnue_adapter->in_check(board, stm) : is_check(board, stm);
+  };
+  if (qply >= limit) {
+    if (!checked()) {
+      return has_move_outside_check(board, stm) ? static_score() : 0;
     }
-    return orient_score(stm, evaluator(board, nnue_adapter));
+    // NNUE requires a position outside check. Search evasions only, with
+    // a hard stop for repeated counterchecks. Preserve terminal mates.
+    constexpr int kExtraEvasionPlies = 4;
+    if (qply - limit >= kExtraEvasionPlies ||
+        ply >= MAX_PLY - 1) {
+      return has_legal_moves(board, stm) ? 0 : mate_score();
+    }
+    // This truncated evasion search must not replace a normal qsearch entry.
+    tt = nullptr;
   }
 
   auto store_score = [&](int score, TranspositionFlag flag, const Move& move) {
@@ -96,7 +128,7 @@ std::optional<int> quiescence_impl(
   uint32_t tt_move_code = 0;
 
   // TT probe: tighten window or return cached cutoff/score
-  if (tt) {
+  if (tt && !(qply == 0 && budget.entry_tt_miss)) {
     TranspositionEntry e;
     bool hit = false;
     if (search_stats_enabled()) {
@@ -137,10 +169,13 @@ std::optional<int> quiescence_impl(
   // Track original bounds for final TT flag selection
   const int alpha_origin = alpha;
   const int beta_origin = beta;
-  const bool in_check = is_check(board, stm);
+  const bool in_check = qply >= limit || checked();
+  if (!in_check && !has_move_outside_check(board, stm)) {
+    store_score(0, TranspositionFlag::Exact, Move{});
+    return 0;
+  }
   // While in check, the score comes entirely from searching legal evasions.
-  const int stand_pat =
-      in_check ? 0 : orient_score(stm, evaluator(board, nnue_adapter));
+  const int stand_pat = in_check ? 0 : static_score();
 
   if (!in_check) {
     if (stand_pat >= beta) {
@@ -152,29 +187,15 @@ std::optional<int> quiescence_impl(
       return stand_pat;
     }
     alpha = std::max(alpha, stand_pat);
-    if (stand_pat + sparams.quiescence_delta_margin <= alpha) {
-      return stand_pat;
-    }
   }
 
   // Generate candidate moves (all if in check, otherwise noisy only)
   uint16_t move_count = 0;
-  std::array<uint32_t, kMaxMovementCount> moves{};
+  MoveList moves;
   if (in_check) {
-    moves = generate_legal_moves(board, stm, move_count);
+    move_count = generate_legal_moves(board, stm, moves);
   } else {
-    moves =
-        generate_all_moves(board, stm, move_count, MoveGenType::CapturesOnly);
-    uint16_t write_idx = 0;
-    // filter only captures and promotions (pseudo-legal)
-    for (uint16_t i = 0; i < move_count; ++i) {
-      const bool is_capture = move_captured(moves[i]) != 0;
-      const bool is_promo = move_promo(moves[i]) != 0;
-      if (is_capture || is_promo) {
-        moves[write_idx++] = moves[i];
-      }
-    }
-    move_count = write_idx;
+    move_count = generate_noisy_moves_outside_check(board, stm, moves);
   }
 
   // Order captures/promotions for better cutoffs
@@ -213,7 +234,11 @@ std::optional<int> quiescence_impl(
   for (uint16_t i = 0; i < move_count; ++i) {
     Move move = decode_move(ranked_moves[i]);
 
-    if (!in_check && move.captured_pc != OccupancyType::empty) {
+    // Losing the attacker immediately still breaks even when taking
+    // an equal or more valuable piece (also true after promotion).
+    if (!in_check && move.captured_pc != OccupancyType::empty &&
+        piece_material_magnitude(move.moving_pc) >
+            piece_material_magnitude(move.captured_pc)) {
       const int see = ranked_moves.capture_see(board, i);
       if (see < 0) {
         continue;
@@ -221,10 +246,7 @@ std::optional<int> quiescence_impl(
     }
 
     if (!in_check) {
-      // Delta and zero-gain pruning for noisy moves
-      // found that the simple capture gain helps a lot in pruning
-      // more than SEE, and seems like the quality is a tad better too...
-      // we don't ignore negative gains to avoid missing tactics
+      // A checking capture can force mate regardless of material gain.
       const int delta_gain = capture_gain(move);
 
       if (i >= sparams.quiescence_zero_gain_skip_index && delta_gain == 0) {
@@ -250,7 +272,8 @@ std::optional<int> quiescence_impl(
         }
       }
 
-      if (stand_pat + delta_gain + sparams.quiescence_delta_margin <= alpha) {
+      if (stand_pat + delta_gain + sparams.quiescence_delta_margin <= alpha &&
+          !search_detail::gives_check(board, move)) {
         if (search_stats_enabled()) {
           search_stats().quiescence_delta_prunes.fetch_add(
               1, std::memory_order_relaxed);
@@ -261,9 +284,8 @@ std::optional<int> quiescence_impl(
 
     // Recurse on tactical move
     Undo undo = make_move(board, move);
-    if (!in_check && is_check(board, stm)) {
-      undo_move(board, undo);
-      continue;
+    if (tt) {
+      tt->prefetch(board.position_key);
     }
     if (nnue_adapter) {
       nnue_adapter->push_move(move);
@@ -340,9 +362,10 @@ std::optional<int> search_detail::quiescence_negamax(
     Board& board, int alpha, int beta, SideToMove stm,
     const EvaluatorFn& evaluator, NnueAdapter* nnue_adapter,
     std::uint64_t& nodes, const QuiescenceBudget& budget,
-    TranspositionTable* tt, int ply, int* max_ply) {
+    TranspositionTable* tt, int ply, int* max_ply,
+    std::optional<int> raw_eval) {
   return quiescence_impl(board, alpha, beta, stm, evaluator, nnue_adapter, nodes,
-                         tt, ply, ply, max_ply, budget);
+                         tt, ply, ply, max_ply, budget, raw_eval);
 }
 
 std::optional<int> quiescence(

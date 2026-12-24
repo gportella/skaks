@@ -7,7 +7,8 @@
 #include "src/position.h"
 
 #include <algorithm>
-#include <deque>
+#include <array>
+#include <cmath>
 #include <iostream>
 #include <mutex>
 #include <vector>
@@ -50,7 +51,16 @@ struct EvaluationState {
   int evaluate(const sf::Position& position) {
     // Stockfish's optimism belongs to its search. Use zero in Skaks.
     const int value = sf::Eval::evaluate(*networks, position, accumulators, caches, 0);
-    return position.side_to_move() == sf::WHITE ? value : -value;
+    // Stockfish 18 UCIEngine::to_cp, using the material model from
+    // src/uci.cpp. Skaks uses centipawns for material and pruning margins.
+    const int material = position.count<sf::PAWN>() +
+        3 * (position.count<sf::KNIGHT>() + position.count<sf::BISHOP>()) +
+        5 * position.count<sf::ROOK>() + 9 * position.count<sf::QUEEN>();
+    const double m = std::clamp(material, 17, 78) / 58.0;
+    const double units = ((-72.32565836 * m + 185.93832038) * m -
+                          144.58862193) * m + 416.44950446;
+    const int cp = static_cast<int>(std::round(100.0 * value / units));
+    return position.side_to_move() == sf::WHITE ? cp : -cp;
   }
 };
 } // namespace
@@ -76,7 +86,9 @@ namespace chess {
 struct NnueAdapter::Impl {
   const Board* board = nullptr;
   sf::Position position;
-  std::deque<sf::StateInfo> states;
+  // Position links each state to its parent by address. Keep storage
+  // stable and reuse each ply instead of constructing a state per node.
+  std::array<sf::StateInfo, nnue::AccumulatorStack::MaxSize> states;
   std::vector<sf::Move> moves;
   std::unique_ptr<EvaluationState> eval;
 
@@ -97,13 +109,22 @@ void NnueAdapter::reset(const Board& board) {
   auto& impl = *impl_;
   impl.board = &board;
   impl.moves.clear();
-  impl.states.clear();
+  impl.moves.reserve(nnue::AccumulatorStack::MaxSize);
   if (!networks)
     return;
   if (!impl.eval)
     impl.eval = std::make_unique<EvaluationState>();
   impl.eval->accumulators.reset();
-  impl.position.set(board_to_fen(board), false, &impl.states.emplace_back());
+  impl.position.set(board_to_fen(board), false, &impl.states.front());
+}
+
+bool NnueAdapter::in_check(const Board& board, SideToMove stm) const {
+  const auto& impl = *impl_;
+  if (impl.eval && impl.board == &board && stm == board.side_to_move &&
+      impl.moves.size() < nnue::AccumulatorStack::MaxSize) {
+    return impl.position.checkers() != 0;
+  }
+  return is_check(board, stm);
 }
 
 void NnueAdapter::push_move(const Move& move) {
@@ -113,7 +134,7 @@ void NnueAdapter::push_move(const Move& move) {
   const auto translated = translate(move);
   if (impl.can_push()) {
     auto [piece, threats] = impl.eval->accumulators.push();
-    impl.position.do_move(translated, impl.states.emplace_back(),
+    impl.position.do_move(translated, impl.states[impl.moves.size() + 1],
                           impl.position.gives_check(translated), piece, threats, nullptr, nullptr);
   }
   impl.moves.push_back(translated);
@@ -124,7 +145,7 @@ void NnueAdapter::push_null() {
   if (!impl.eval)
     return;
   if (impl.can_push()) {
-    auto& state = impl.states.emplace_back();
+    auto& state = impl.states[impl.moves.size() + 1];
     impl.position.do_null_move(state, nullptr);
     state.rule50 = impl.board->fifty_move_counter;
   }
@@ -145,7 +166,6 @@ void NnueAdapter::pop_move() {
     impl.position.undo_move(move);
     impl.eval->accumulators.pop();
   }
-  impl.states.pop_back();
 }
 
 void NnueAdapter::pop_null() { pop_move(); }

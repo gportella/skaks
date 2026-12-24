@@ -11,6 +11,29 @@ namespace chess {
 
 namespace {
 
+// Layout from low to high: move (29), bound (2), biased score (21),
+// depth + 1 (12). Zero depth field denotes an unused slot.
+constexpr uint64_t kMoveMask = (1ULL << 29) - 1;
+constexpr int kScoreBias = 1 << 20;
+constexpr uint64_t kScoreMask = (1ULL << 21) - 1;
+static_assert(MATE_VALUE < kScoreBias && MAX_PLY < 4095);
+static_assert(kFlagQuiet < 32);
+
+int slot_depth(uint64_t payload) {
+  return static_cast<int>(payload >> 52) - 1;
+}
+
+uint64_t pack_entry(const Move& move, int depth, int encoded_score,
+                    TranspositionFlag flag) {
+  const auto code = encode_move(move.from, move.to, move.moving_pc,
+                                move.captured_pc, move.promo_pc, move.flags);
+  assert(code <= kMoveMask && depth >= 0 && depth < 4095);
+  assert(encoded_score >= -kScoreBias && encoded_score < kScoreBias);
+  return code | (static_cast<uint64_t>(flag) << 29) |
+         (static_cast<uint64_t>(encoded_score + kScoreBias) << 31) |
+         (static_cast<uint64_t>(depth + 1) << 52);
+}
+
 std::size_t next_pow2(std::size_t value) {
   if (value == 0) {
     return 1;
@@ -61,11 +84,8 @@ void TranspositionTable::resize_mb(std::size_t megabytes) {
 void TranspositionTable::clear() {
   for (auto& cluster : clusters_) {
     for (auto& slot : cluster.slots) {
-      slot.key.store(0, std::memory_order_relaxed);
-      slot.depth = -1;
-      slot.score = 0;
-      slot.flag = TranspositionFlag::None;
-      slot.best_move = Move{};
+      slot.signature.store(0, std::memory_order_relaxed);
+      slot.payload.store(0, std::memory_order_relaxed);
     }
   }
 }
@@ -74,13 +94,14 @@ bool TranspositionTable::probe(std::uint64_t key,
                                TranspositionEntry& out) const {
   const auto& cluster = clusters_[index(key)];
   for (const auto& slot : cluster.slots) {
-    const std::uint64_t slot_key = slot.key.load(std::memory_order_acquire);
-    if (slot_key == key && slot.depth >= 0) {
-      out.key = slot_key;
-      out.best_move = slot.best_move;
-      out.depth = slot.depth;
-      out.score = slot.score;
-      out.flag = slot.flag;
+    const auto signature = slot.signature.load(std::memory_order_acquire);
+    const auto data = slot.payload.load(std::memory_order_relaxed);
+    if ((signature ^ data) == key && data != 0) {
+      out.key = key;
+      out.best_move = decode_move(static_cast<uint32_t>(data & kMoveMask));
+      out.depth = slot_depth(data);
+      out.score = static_cast<int>((data >> 31) & kScoreMask) - kScoreBias;
+      out.flag = static_cast<TranspositionFlag>((data >> 29) & 3);
       return true;
     }
   }
@@ -95,37 +116,27 @@ void TranspositionTable::store(std::uint64_t key, int depth, int score,
   int lowest_depth = std::numeric_limits<int>::max();
 
   for (auto& slot : cluster.slots) {
-    const std::uint64_t slot_key = slot.key.load(std::memory_order_relaxed);
-    if (slot_key == key) {
-      if (slot.depth > depth) {
-        return;
-      }
+    const auto signature = slot.signature.load(std::memory_order_acquire);
+    const auto data = slot.payload.load(std::memory_order_relaxed);
+    const int old_depth = slot_depth(data);
+    if (data && (signature ^ data) == key) {
       replacement = &slot;
+      lowest_depth = old_depth;
       break;
     }
-    if (slot.depth < lowest_depth) {
-      lowest_depth = slot.depth;
+    if (old_depth < lowest_depth) {
+      lowest_depth = old_depth;
       replacement = &slot;
     }
   }
 
-  if (!replacement) {
+  if (!replacement || lowest_depth > depth) {
     return;
   }
-
-  // Prevent overwriting a deeper search result with a shallower one (e.g.
-  // QSearch overwriting PV) unless we are updating the same position.
-  if (replacement->key.load(std::memory_order_relaxed) != key &&
-      replacement->depth > depth) {
-    return;
-  }
-
   const int normalized = normalize_mate_score(score, ply);
-  replacement->best_move = move;
-  replacement->depth = depth;
-  replacement->score = encode_score(normalized, ply);
-  replacement->flag = flag;
-  replacement->key.store(key, std::memory_order_release);
+  const auto data = pack_entry(move, depth, encode_score(normalized, ply), flag);
+  replacement->payload.store(data, std::memory_order_relaxed);
+  replacement->signature.store(key ^ data, std::memory_order_release);
 }
 
 int TranspositionTable::decode_score(int stored_score, int ply) {

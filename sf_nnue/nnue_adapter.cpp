@@ -192,6 +192,10 @@ void NnueAdapter::reset(const Board& board) {
   impl_->reset(board);
 }
 
+bool NnueAdapter::in_check(const Board& board, SideToMove stm) const {
+  return is_check(board, stm);
+}
+
 void NnueAdapter::push_move(const Move& move) {
   impl_->push_move(move);
 }

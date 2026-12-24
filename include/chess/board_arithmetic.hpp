@@ -25,6 +25,13 @@ constexpr int lsb_index(Bitboard b) noexcept {
   return std::countr_zero(b);
 }
 
+inline int poplsb(Bitboard& bb) {
+  // Returns index of least significant set bit and clears it
+  int idx = lsb_index(bb);
+  bb &= (bb - 1);
+  return idx;
+}
+
 constexpr int msb_index(Bitboard b) noexcept {
   // Precondition: b != 0
   return 63 - std::countl_zero(b);
