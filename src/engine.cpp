@@ -70,7 +70,11 @@ int Engine::evaluate(const Board& board, EvaluationMode mode,
 }
 
 void Engine::set_thread_count(int count) {
-  thread_count_ = std::max(count, 1);
+  count = std::max(count, 1);
+  if (thread_count_ != count) {
+    workers_.reset();
+    thread_count_ = count;
+  }
 }
 
 Engine::SearchSession Engine::create_session(Board& board) {
@@ -157,9 +161,9 @@ SearchResult Engine::SearchSession::run(const SearchParameters& params) {
     }
 
     const int helper_threads = worker_count - 1;
-    result = search_position_parallel(board, board.side_to_move, work_params,
-                                      evaluator, &history, &tt, repetition_start,
-                                      helper_threads);
+    result = engine.workers_.run(board, board.side_to_move, work_params,
+                                 evaluator, &history, &tt, repetition_start,
+                                 helper_threads);
 
     const bool needs_fallback =
         result.best_move.moving_pc == OccupancyType::empty || result.aborted;

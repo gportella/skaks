@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <vector>
 
 namespace chess {
@@ -76,6 +77,23 @@ SearchResult
 search_position(Board& board, SideToMove stm, const SearchParameters& params,
                 const EvaluatorFn& evaluator, MoveHistory* history = nullptr,
                 TranspositionTable* tt = nullptr, int repetition_start = 0);
+
+// One engine owns one pool. Searches on that engine are serialized.
+class SearchWorkers {
+public:
+  SearchWorkers();
+  ~SearchWorkers();
+  SearchWorkers(SearchWorkers&&) noexcept;
+  SearchWorkers& operator=(SearchWorkers&&) noexcept;
+  void reset();
+  SearchResult run(Board& board, SideToMove stm, const SearchParameters& params,
+                   const EvaluatorFn& evaluator, MoveHistory* history,
+                   TranspositionTable* tt, int repetition_start, int helpers);
+
+private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
 
 SearchResult search_position_parallel(Board& board, SideToMove stm,
                                       const SearchParameters& params,

@@ -7,6 +7,9 @@
 #include "chess/transposition_table.hpp"
 #include "chess/types_io.hpp"
 
+#include <atomic>
+#include <thread>
+
 #include <gtest/gtest.h>
 
 namespace {
@@ -647,4 +650,47 @@ TEST(SearchDraw, QuiescenceHonorsDrawsButMateTakesPrecedence) {
   EXPECT_NE(score("7k/8/8/8/8/8/8/KNN5 w - - 0 1"), 0);
   EXPECT_NE(score("7k/8/8/8/8/8/3b4/KB6 w - - 0 1"), 0);
   EXPECT_EQ(score("7k/6Q1/6K1/8/8/8/8/8 b - - 100 90"), MATE_VALUE);
+}
+
+TEST(SearchWorkers, ReusesHelperAfterCancellationAndReplacesItOnReset) {
+  using namespace chess;
+  SearchWorkers workers;
+  const auto main_thread = std::this_thread::get_id();
+  std::atomic<int> created{0};
+
+  auto search = [&](const char* fen, bool cancel) {
+    auto board = initial_board(fen);
+    const auto key = board.position_key;
+    SearchParameters params{};
+    params.depth = 5;
+    std::atomic<bool> stop{false};
+    params.abort_flag = &stop;
+    std::atomic<int> observed{0};
+    const EvaluatorFn evaluate = [&](const Board&, NnueAdapter*) {
+      if (std::this_thread::get_id() != main_thread) {
+        // OS thread IDs can be recycled. This token lasts for one worker.
+        thread_local const int token = ++created;
+        observed.store(token);
+        if (cancel) {
+          stop.store(true);
+        }
+      }
+      return 0;
+    };
+    const auto result = workers.run(board, board.side_to_move, params, evaluate,
+                                    nullptr, nullptr, 0, 1);
+    EXPECT_EQ(board.position_key, key);
+    EXPECT_NE(result.best_move.moving_pc, OccupancyType::empty);
+    EXPECT_EQ(stop.load(), cancel);
+    if (!cancel) {
+      EXPECT_EQ(result.searched_depth, params.depth);
+    }
+    return observed.load();
+  };
+
+  const auto first = search("7k/8/8/8/8/8/8/KR6 w - - 0 1", true);
+  ASSERT_NE(first, 0);
+  EXPECT_EQ(search("kr6/8/8/8/8/8/8/7K b - - 0 1", false), first);
+  workers.reset();
+  EXPECT_GT(search("7k/8/8/8/8/8/8/KR6 w - - 0 1", false), first);
 }

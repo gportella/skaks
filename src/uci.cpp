@@ -1212,8 +1212,11 @@ void run_uci_loop(Engine& engine, int default_depth,
           }
         }
         const int clamped = std::clamp(requested, kMinThreads, max_threads);
-        thread_count = clamped;
-        engine.set_thread_count(thread_count);
+        if (clamped != thread_count) {
+          stop_search(true);
+          thread_count = clamped;
+          engine.set_thread_count(thread_count);
+        }
         if (clamped != requested) {
           const std::string info = "info string Threads option is limited to " +
                                    std::to_string(max_threads);

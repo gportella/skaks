@@ -51,6 +51,7 @@ private:
   MoveHistory history_;
   TranspositionTable tt_;
   int thread_count_ = 1;
+  SearchWorkers workers_;
 };
 
 class Engine::SearchSession {

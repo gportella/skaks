@@ -43,26 +43,9 @@
 #define CHESS_USE_POSIX_THREADS 0
 #endif
 
-/*
-//  Parallel search implementation (Lazy SMP), ala Stockfish's but simplified.
-//  search_position_parallel() sets up a shared LazySmpContext that contains
-//  a queue, Transposition Table, evaluator and abort flags.
-//  It spawns helper_threads workers with pthreads (on POSIX systems) via
-//  pthread_create(), each running lazy_worker_loop().
-//  The main thread runs the regular search;
-//  When it hits a split point, it creates LazySmpTask
-//  objects (board copy, move, local history/killer/order tables, eval context)
-//  and enqueues them.
-//  Workers pop tasks, run evaluate_move() on their local
-//  board copy, and submit results back to the split point.
-//  The main thread  periodically collects results and merges
-//  them into the main PV/alpha‑beta state.
-//
-//  Parallelism is at move‑level: when the main thread reaches a split point, it
-//  enqueues tasks for some later moves in the current node’s move list.
-//  each worker runs that specific search subtree. The main thread keeps
-//  searching its own move while helpers work.
-*/
+// The coordinator splits later moves into independent tasks. Each engine
+// keeps its helpers and NNUE storage between searches. The queue is drained
+// before any per-search evaluator, clock or cancellation state can expire.
 
 namespace chess {
 
@@ -737,6 +720,8 @@ struct LazySmpTask {
 struct LazySmpContext {
   std::mutex queue_mutex;
   std::condition_variable queue_cv;
+  std::condition_variable idle_cv;
+  std::size_t active = 0;
   std::deque<std::unique_ptr<LazySmpTask>> queue;
   bool shutting_down = false;
 
@@ -756,15 +741,13 @@ struct LazySmpContext {
     queue_cv.notify_one();
   }
 
-  bool pop(std::unique_ptr<LazySmpTask>& out) {
+  void drain() {
     std::unique_lock<std::mutex> lock(queue_mutex);
-    queue_cv.wait(lock, [&]() { return shutting_down || !queue.empty(); });
-    if (shutting_down && queue.empty()) {
-      return false;
-    }
-    out = std::move(queue.front());
-    queue.pop_front();
-    return true;
+    idle_cv.wait(lock, [&] { return queue.empty() && active == 0; });
+    evaluator = nullptr;
+    tt = nullptr;
+    time_manager = nullptr;
+    abort_flag = nullptr;
   }
 
   void stop() {
@@ -837,30 +820,32 @@ void execute_lazy_task(LazySmpTask& task, LazySmpThread& thread) {
   task.split_point->submit(std::move(result));
 }
 
-// wait for tasks and execute them
 void lazy_worker_loop(LazySmpThread& thread) {
   tls_lazy_thread = &thread;
-  std::unique_ptr<LazySmpTask> task;
-  while (thread.context && thread.context->pop(task)) {
+  auto& ctx = *thread.context;
+  std::unique_lock<std::mutex> lock(ctx.queue_mutex);
+  for (;;) {
+    ctx.queue_cv.wait(lock, [&] { return ctx.shutting_down || !ctx.queue.empty(); });
+    if (ctx.queue.empty()) {
+      break;
+    }
+    auto task = std::move(ctx.queue.front());
+    ctx.queue.pop_front();
+    ++ctx.active;
+    lock.unlock();
     execute_lazy_task(*task, thread);
     task.reset();
+    lock.lock();
+    if (--ctx.active == 0 && ctx.queue.empty()) {
+      ctx.idle_cv.notify_one();
+    }
   }
   tls_lazy_thread = nullptr;
 }
 
 #if CHESS_USE_POSIX_THREADS
-struct LazyWorkerPayload {
-  LazySmpThread* thread = nullptr;
-};
-
-// entry point for POSIX thread
-void* lazy_worker_entry(void* payload_ptr) {
-  std::unique_ptr<LazyWorkerPayload> payload(
-      static_cast<LazyWorkerPayload*>(payload_ptr));
-  if (!payload || !payload->thread) {
-    return nullptr;
-  }
-  lazy_worker_loop(*payload->thread);
+void* lazy_worker_entry(void* thread) {
+  lazy_worker_loop(*static_cast<LazySmpThread*>(thread));
   return nullptr;
 }
 #endif
@@ -2366,122 +2351,124 @@ SearchResult search_position(Board& board, SideToMove stm,
   return final_result;
 }
 
-// Parallel search entry point
-// Sets up the lazy SMP context and spawns helper threads
-// before calling the main search function
+struct SearchWorkers::Impl {
+  LazySmpContext context;
+  std::vector<LazySmpThread> threads;
+#if CHESS_USE_POSIX_THREADS
+  std::vector<pthread_t> handles;
+#else
+  std::vector<std::thread> handles;
+#endif
+
+  void start(int helpers) {
+    // All addresses passed to worker threads remain stable until join.
+    threads.resize(static_cast<std::size_t>(helpers) + 1);
+    handles.reserve(static_cast<std::size_t>(helpers));
+    for (int i = 0; i <= helpers; ++i) {
+      auto& thread = threads[static_cast<std::size_t>(i)];
+      thread.context = &context;
+      thread.id = i;
+      thread.nnue_adapter = std::make_unique<NnueAdapter>();
+      thread.corr = std::make_unique<EvalCorrectionHistory>();
+      if (i == 0) {
+        continue;
+      }
+#if CHESS_USE_POSIX_THREADS
+      pthread_attr_t attr;
+      if (pthread_attr_init(&attr) != 0) {
+        continue;
+      }
+      pthread_t handle{};
+      int err = pthread_attr_setstacksize(&attr, kLazyWorkerStackSize);
+      if (err == 0) {
+        err = pthread_create(&handle, &attr, &lazy_worker_entry, &thread);
+      }
+      pthread_attr_destroy(&attr);
+      if (err != 0) {
+        std::cerr << "[skaks] cannot start helper " << i << " (errno=" << err
+                  << ")\n";
+        continue;
+      }
+      handles.push_back(handle);
+#else
+      handles.emplace_back(lazy_worker_loop, std::ref(thread));
+#endif
+    }
+    context.helper_count = static_cast<int>(handles.size());
+  }
+
+  ~Impl() {
+    context.stop();
+    for (auto& handle : handles) {
+#if CHESS_USE_POSIX_THREADS
+      pthread_join(handle, nullptr);
+#else
+      handle.join();
+#endif
+    }
+  }
+};
+
+SearchWorkers::SearchWorkers() = default;
+SearchWorkers::~SearchWorkers() = default;
+SearchWorkers::SearchWorkers(SearchWorkers&&) noexcept = default;
+SearchWorkers& SearchWorkers::operator=(SearchWorkers&&) noexcept = default;
+
+void SearchWorkers::reset() { impl_.reset(); }
+
+SearchResult SearchWorkers::run(Board& board, SideToMove stm,
+                                const SearchParameters& params,
+                                const EvaluatorFn& evaluator,
+                                MoveHistory* history, TranspositionTable* tt,
+                                int repetition_start, int helpers) {
+  if (params.limits.use_nodes || helpers <= 0) {
+    return search_position(board, stm, params, evaluator, history, tt,
+                           repetition_start);
+  }
+  if (!impl_ || impl_->threads.size() != static_cast<std::size_t>(helpers) + 1) {
+    auto pool = std::make_unique<Impl>();
+    pool->start(helpers);
+    impl_ = std::move(pool);
+  } else {
+    // Match the old per-search history lifetime. Helpers reset their
+    // accumulators against each task board in execute_lazy_task.
+    for (auto& thread : impl_->threads) {
+      *thread.corr = EvalCorrectionHistory{};
+    }
+  }
+  auto& coordinator = impl_->threads.front();
+  coordinator.nnue_adapter->reset(board);
+  auto& ctx = impl_->context;
+  ctx.tt = tt;
+  ctx.evaluator = &evaluator;
+  ctx.time_manager = params.time_manager;
+  ctx.internal_abort.store(false, std::memory_order_relaxed);
+  ctx.abort_flag = params.abort_flag ? params.abort_flag : &ctx.internal_abort;
+
+  struct SearchScope {
+    LazySmpContext& context;
+    LazySmpThread* previous;
+    ~SearchScope() {
+      context.drain();
+      tls_lazy_thread = previous;
+    }
+  } scope{ctx, tls_lazy_thread};
+  tls_lazy_thread = &coordinator;
+  SearchParameters parallel_params = params;
+  parallel_params.abort_flag = ctx.abort_flag;
+  return search_position(board, stm, parallel_params, evaluator, history, tt,
+                         repetition_start);
+}
+
 SearchResult search_position_parallel(Board& board, SideToMove stm,
                                       const SearchParameters& params,
                                       const EvaluatorFn& evaluator,
                                       MoveHistory* history,
                                       TranspositionTable* tt,
                                       int repetition_start, int helper_threads) {
-
-  // for now, use single-threaded search if no helpers or node limits are set
-  // we might revisit the use_nodes later
-  if (params.limits.use_nodes || helper_threads <= 0) {
-    return search_position(board, stm, params, evaluator, history, tt,
-                           repetition_start);
-  }
-
-  LazySmpContext context;
-  context.helper_count = 0;
-  context.tt = tt;
-  context.evaluator = &evaluator;
-  context.time_manager = params.time_manager;
-  context.abort_flag =
-      params.abort_flag ? params.abort_flag : &context.internal_abort;
-
-  std::vector<LazySmpThread> threads(static_cast<std::size_t>(helper_threads) +
-                                     1);
-
-#if CHESS_USE_POSIX_THREADS
-  std::vector<pthread_t> worker_handles;
-  worker_handles.reserve(static_cast<std::size_t>(helper_threads));
-#else
-  std::vector<std::thread> workers;
-  workers.reserve(static_cast<std::size_t>(helper_threads));
-#endif
-
-  int launched_helpers = 0;
-  for (int idx = 1; idx <= helper_threads; ++idx) {
-    threads[static_cast<std::size_t>(idx)].context = &context;
-    threads[static_cast<std::size_t>(idx)].id = idx;
-    threads[static_cast<std::size_t>(idx)].nnue_adapter =
-        std::make_unique<NnueAdapter>(board);
-    threads[static_cast<std::size_t>(idx)].corr =
-        std::make_unique<EvalCorrectionHistory>();
-
-#if CHESS_USE_POSIX_THREADS
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-#ifdef PTHREAD_STACK_MIN
-    const std::size_t min_stack = static_cast<std::size_t>(PTHREAD_STACK_MIN);
-#else
-    const std::size_t min_stack = 0;
-#endif
-    const std::size_t stack_size =
-        std::max<std::size_t>(kLazyWorkerStackSize, min_stack);
-    pthread_attr_setstacksize(&attr, stack_size);
-
-    auto payload = std::make_unique<LazyWorkerPayload>();
-    payload->thread = &threads[static_cast<std::size_t>(idx)];
-
-    pthread_t handle{};
-    const int err = pthread_create(&handle, &attr, &lazy_worker_entry,
-                                   static_cast<void*>(payload.get()));
-    pthread_attr_destroy(&attr);
-
-    if (err != 0) {
-      std::cerr << "[skaks] warning: failed to spawn helper thread " << idx
-                << " (errno=" << err << ")\n";
-      continue;
-    }
-
-    payload.release();
-    worker_handles.push_back(handle);
-    ++launched_helpers;
-#else
-    workers.emplace_back([&, idx]() {
-      lazy_worker_loop(threads[static_cast<std::size_t>(idx)]);
-    });
-    ++launched_helpers;
-#endif
-  }
-
-  context.helper_count = launched_helpers;
-
-  SearchParameters parallel_params = params;
-  parallel_params.abort_flag = context.abort_flag;
-
-  LazySmpThread* previous_thread = tls_lazy_thread;
-  threads[0].context = &context;
-  threads[0].id = 0;
-  threads[0].nnue_adapter = std::make_unique<NnueAdapter>(board);
-  threads[0].corr = std::make_unique<EvalCorrectionHistory>();
-  tls_lazy_thread = &threads[0];
-
-  SearchResult result = search_position(board, stm, parallel_params, evaluator,
-                                        history, tt, repetition_start);
-
-  tls_lazy_thread = previous_thread;
-
-  context.stop();
-
-#if CHESS_USE_POSIX_THREADS
-  for (pthread_t handle : worker_handles) {
-    if (handle) {
-      pthread_join(handle, nullptr);
-    }
-  }
-#else
-  for (auto& worker : workers) {
-    if (worker.joinable()) {
-      worker.join();
-    }
-  }
-#endif
-
-  return result;
+  SearchWorkers workers;
+  return workers.run(board, stm, params, evaluator, history, tt,
+                     repetition_start, helper_threads);
 }
 
 // used when no Engine is provided, uses default eval
