@@ -30,7 +30,7 @@ constexpr std::array<TimeRegimeProfile, 4> kTimeRegimeProfiles{{
     {1'800'000, 45, 0.60, 1.20}, // Classical: cautious increment usage
     {600'000, 30, 0.70, 1.30},   // Rapid: balanced behaviour
     {150'000, 20, 0.55, 1.15},   // Blitz: closer to increment spending
-    {0, 12, 0.45, 1.05}          // Bullet: rely almost entirely on increment
+    {0, 20, 0.45, 1.05}          // Bullet: rely almost entirely on increment
 }};
 
 void trace_time_line(const std::string& line) {

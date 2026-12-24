@@ -17,7 +17,28 @@ TEST(TimeManagerTests, MovesToGoRegimesAdjustWithTimeControl) {
   EXPECT_EQ(estimate_moves_to_go(3'600'000, 0), 45u);   // Classical
   EXPECT_EQ(estimate_moves_to_go(600'000, 0), 30u);     // Rapid
   EXPECT_EQ(estimate_moves_to_go(180'000, 5'000), 20u); // Blitz (3+5)
-  EXPECT_EQ(estimate_moves_to_go(60'000, 0), 12u);      // Bullet
+  EXPECT_EQ(estimate_moves_to_go(60'000, 0), 20u);      // Bullet
+}
+
+TEST(TimeManagerTests, BulletUsesTwentyMovesUnlessClockSpecifiesOtherwise) {
+  chess::TimeManager manager;
+  chess::SearchLimits limits{};
+  limits.use_time = true;
+  limits.white_time_ms = 500;
+  limits.white_increment_ms = 5;
+  manager.configure(chess::SideToMove::White, limits);
+  const auto soft = manager.soft_limit_ms();
+  const auto hard = manager.hard_limit_ms();
+
+  limits.moves_to_go = 20;
+  manager.configure(chess::SideToMove::White, limits);
+  EXPECT_EQ(manager.soft_limit_ms(), soft);
+  EXPECT_EQ(manager.hard_limit_ms(), hard);
+
+  limits.moves_to_go = 12;
+  manager.configure(chess::SideToMove::White, limits);
+  EXPECT_GT(manager.soft_limit_ms(), soft);
+  EXPECT_GT(manager.hard_limit_ms(), hard);
 }
 
 TEST(TimeManagerTests, PerMoveBudget) {
