@@ -7,6 +7,39 @@
 
 namespace chess::search_detail {
 
+// Keep repetition keys independent of the clock. Near a claim, searches
+// of the same position with different time left need distinct TT bounds.
+inline std::uint64_t tt_key(const Board& board) {
+  if (board.fifty_move_counter < 80) {
+    return board.position_key;
+  }
+  return board.position_key ^
+         (static_cast<std::uint64_t>(board.fifty_move_counter) *
+          0x9e3779b97f4a7c15ULL);
+}
+
+inline bool drawn_position(Board& board, SideToMove stm) {
+  // A mating move takes priority over a fifty-move claim.
+  if (board.fifty_move_counter >= 100) {
+    return !is_check(board, stm) || has_legal_moves(board, stm);
+  }
+  const auto pieces = [&](Piece piece) {
+    return board.pieces_bb[static_cast<std::size_t>(piece)];
+  };
+  if (pieces(Piece::wP) | pieces(Piece::bP) | pieces(Piece::wR) |
+      pieces(Piece::bR) | pieces(Piece::wQ) | pieces(Piece::bQ)) {
+    return false;
+  }
+  const auto knights = pieces(Piece::wN) | pieces(Piece::bN);
+  const auto bishops = pieces(Piece::wB) | pieces(Piece::bB);
+  if (knights) {
+    return !bishops && !(knights & (knights - 1));
+  }
+  // Bare kings or only bishops confined to a single square color.
+  constexpr Bitboard color = 0x55aa55aa55aa55aaULL;
+  return !(bishops & color) || !(bishops & ~color);
+}
+
 // The caller has already generated legal moves. A direct check lands on a
 // king attack ray or knight square. Only a vacated ray can uncover a slider.
 inline bool gives_check(Board& board, const Move& move) {

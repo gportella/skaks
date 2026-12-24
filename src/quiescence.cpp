@@ -90,6 +90,9 @@ std::optional<int> quiescence_impl(
     search_stats().quiescence_nodes.fetch_add(1, std::memory_order_relaxed);
   }
 
+  if (search_detail::drawn_position(board, stm)) {
+    return 0;
+  }
   const auto& sparams = search_params();
 
   // The tactical extension has its own ply budget. Keep the absolute ply
@@ -120,7 +123,7 @@ std::optional<int> quiescence_impl(
 
   auto store_score = [&](int score, TranspositionFlag flag, const Move& move) {
     if (tt) {
-      tt->store(board.position_key, 0, orient_score(stm, score),
+      tt->store(search_detail::tt_key(board), 0, orient_score(stm, score),
                 orient_tt_flag(stm, flag), move, ply);
     }
   };
@@ -133,7 +136,7 @@ std::optional<int> quiescence_impl(
     bool hit = false;
     if (search_stats_enabled()) {
       const auto start = std::chrono::steady_clock::now();
-      hit = tt->probe(board.position_key, e);
+      hit = tt->probe(search_detail::tt_key(board), e);
       const auto end = std::chrono::steady_clock::now();
       const std::uint64_t elapsed = static_cast<std::uint64_t>(
           std::chrono::duration_cast<std::chrono::nanoseconds>(end - start)
@@ -145,7 +148,7 @@ std::optional<int> quiescence_impl(
       }
       stats.tt_probe_time_ns.fetch_add(elapsed, std::memory_order_relaxed);
     } else {
-      hit = tt->probe(board.position_key, e);
+      hit = tt->probe(search_detail::tt_key(board), e);
     }
     if (hit) {
       if (e.best_move.moving_pc != OccupancyType::empty) {
@@ -285,7 +288,7 @@ std::optional<int> quiescence_impl(
     // Recurse on tactical move
     Undo undo = make_move(board, move);
     if (tt) {
-      tt->prefetch(board.position_key);
+      tt->prefetch(search_detail::tt_key(board));
     }
     if (nnue_adapter) {
       nnue_adapter->push_move(move);

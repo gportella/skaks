@@ -331,7 +331,8 @@ TEST(SearchQuiescence, ReusesOnlyTheEntryEvaluationAndOrientsItForBlack) {
 
 TEST(SearchQuiescence, ResolvesCheckBeforeEvaluatingAtPlyLimit) {
   // Rxh7+ reaches the limit. The evaluator must see a legal king reply.
-  auto board = chess::initial_board("7k/7q/8/8/8/8/8/K6R w - - 0 1");
+  // Keep a pawn on the board so Kxh7 still needs static evaluation.
+  auto board = chess::initial_board("7k/7q/8/8/8/8/P7/K6R w - - 0 1");
   const auto key = board.position_key;
   const auto saved = chess::search_params();
   auto params = saved;
@@ -606,4 +607,44 @@ TEST(TranspositionStorage, RoundTripsBoundsMatesAndMovesInOneCluster) {
   EXPECT_TRUE(tt.probe(4, entry));
   tt.clear();
   EXPECT_FALSE(tt.probe(4, entry));
+}
+
+TEST(SearchDraw, LastReversibleMoveDrawsButPawnPushResetsClock) {
+  using namespace chess;
+  const EvaluatorFn eval = [](const Board&, NnueAdapter*) { return 500; };
+  SearchParameters params{};
+  params.depth = 3;
+  TranspositionTable tt;
+  auto board = initial_board("7k/8/8/8/8/8/8/KR6 w - - 0 90");
+  const auto ordinary =
+      search_position(board, board.side_to_move, params, eval, nullptr, &tt);
+  EXPECT_GT(ordinary.score, 0);
+  board.fifty_move_counter = 99;
+  const auto draw =
+      search_position(board, board.side_to_move, params, eval, nullptr, &tt);
+  EXPECT_EQ(draw.score, 0);
+  EXPECT_NE(draw.best_move.moving_pc, OccupancyType::empty);
+
+  board = initial_board("7k/8/8/8/8/8/1P6/KR6 w - - 99 90");
+  const auto win = search_position(board, board.side_to_move, params, eval);
+  EXPECT_GT(win.score, 0);
+  EXPECT_EQ(win.best_move.moving_pc, OccupancyType::wP);
+}
+
+TEST(SearchDraw, QuiescenceHonorsDrawsButMateTakesPrecedence) {
+  using namespace chess;
+  const EvaluatorFn eval = [](const Board&, NnueAdapter*) { return 500; };
+  const auto score = [&](const char* fen) {
+    auto board = initial_board(fen);
+    std::uint64_t nodes = 0;
+    return quiescence(board, -INF, INF, board.side_to_move, eval, nullptr, nodes);
+  };
+  EXPECT_EQ(score("7k/8/8/8/8/8/8/KR6 w - - 100 90"), 0);
+  EXPECT_EQ(score("7k/8/8/8/8/8/8/KB6 w - - 0 1"), 0);
+  EXPECT_EQ(score("7k/8/8/8/8/8/8/KN6 w - - 0 1"), 0);
+  EXPECT_EQ(score("7k/8/8/8/8/8/8/K7 w - - 0 1"), 0);
+  EXPECT_EQ(score("7k/8/8/8/8/8/2b5/KB6 w - - 0 1"), 0);
+  EXPECT_NE(score("7k/8/8/8/8/8/8/KNN5 w - - 0 1"), 0);
+  EXPECT_NE(score("7k/8/8/8/8/8/3b4/KB6 w - - 0 1"), 0);
+  EXPECT_EQ(score("7k/6Q1/6K1/8/8/8/8/8 b - - 100 90"), MATE_VALUE);
 }

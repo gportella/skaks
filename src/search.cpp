@@ -428,7 +428,7 @@ MoveEvaluationResult evaluate_move(Board& board, const Move& move,
 
   Undo undo = make_move(board, move);
   if (scratch.tt) {
-    scratch.tt->prefetch(board.position_key);
+    scratch.tt->prefetch(search_detail::tt_key(board));
   }
   scratch.nnue_adapter->push_move(move);
 
@@ -957,6 +957,11 @@ SearchResult negamax(Board& board, int depth, int alpha, int beta,
     return std::find(excluded_root_moves, end, encoded) != end;
   };
 
+  // Keep a legal root move available to the GUI even in drawn games.
+  if (ply_from_root > 0 && search_detail::drawn_position(board, stm)) {
+    return SearchResult{};
+  }
+
   // check for repetitions
   if (history) {
     if (ply < MAX_PLY) {
@@ -1000,7 +1005,7 @@ SearchResult negamax(Board& board, int depth, int alpha, int beta,
   if (tt) {
     if (search_stats_enabled()) {
       const auto start = std::chrono::steady_clock::now();
-      tt_hit = tt->probe(board.position_key, cached_entry);
+      tt_hit = tt->probe(search_detail::tt_key(board), cached_entry);
       const auto end = std::chrono::steady_clock::now();
       const std::uint64_t elapsed = static_cast<std::uint64_t>(
           std::chrono::duration_cast<std::chrono::nanoseconds>(end - start)
@@ -1012,7 +1017,7 @@ SearchResult negamax(Board& board, int depth, int alpha, int beta,
       }
       stats.tt_probe_time_ns.fetch_add(elapsed, std::memory_order_relaxed);
     } else {
-      tt_hit = tt->probe(board.position_key, cached_entry);
+      tt_hit = tt->probe(search_detail::tt_key(board), cached_entry);
     }
   }
   if (tt_hit) {
@@ -1170,6 +1175,7 @@ SearchResult negamax(Board& board, int depth, int alpha, int beta,
   if (!restricted_search && !is_pv && beta == alpha + 1 && parent_move &&
       !in_check && !is_mate_score(alpha) &&
       !is_mate_score(beta) &&
+      board.fifty_move_counter < 99 &&
       allow_null_move_outside_check(board, depth, null_min_depth)) {
     ensure_static_eval();
     if (static_eval_corrected >= beta) {
@@ -1258,7 +1264,7 @@ SearchResult negamax(Board& board, int depth, int alpha, int beta,
     if (in_check) {
       const int mate_score = normalize_mate_score(-MATE_VALUE, ply);
       if (tt) {
-        tt->store(board.position_key, depth, orient_score(stm, mate_score),
+        tt->store(search_detail::tt_key(board), depth, orient_score(stm, mate_score),
                   TranspositionFlag::Exact, Move{}, ply);
       }
       SearchResult mate{};
@@ -1269,7 +1275,7 @@ SearchResult negamax(Board& board, int depth, int alpha, int beta,
     }
     constexpr int draw_score = 0;
     if (tt) {
-      tt->store(board.position_key, depth, draw_score, TranspositionFlag::Exact,
+      tt->store(search_detail::tt_key(board), depth, draw_score, TranspositionFlag::Exact,
                 Move{}, ply);
     }
     SearchResult draw{};
@@ -1784,7 +1790,7 @@ SearchResult negamax(Board& board, int depth, int alpha, int beta,
     } else if (normalized_best >= beta_base) {
       flag = TranspositionFlag::LowerBound;
     }
-    tt->store(board.position_key, depth, orient_score(stm, normalized_best),
+    tt->store(search_detail::tt_key(board), depth, orient_score(stm, normalized_best),
               orient_tt_flag(stm, flag), best.best_move, ply);
   }
   // TODO: clean up transposition table after lots of searches?
