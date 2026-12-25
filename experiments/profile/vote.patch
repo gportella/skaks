@@ -1,0 +1,100 @@
+--- root.cpp
++++ root.cpp
+@@ -675,6 +675,9 @@
+   std::unique_ptr<NnueAdapter> nnue_adapter = nullptr;
+   std::unique_ptr<EvalCorrectionHistory> corr = nullptr;
+   int id = 0;
++  SearchResult completed;
++  bool audit = false;
++  std::vector<std::pair<std::uint64_t, int>> samples;
+ };
+
+ thread_local LazySmpThread* tls_lazy_thread = nullptr;
+@@ -768,6 +771,9 @@
+     return make_aborted_result();
+   }
+   ++nodes;
++
++  if (scratch.thread && scratch.thread->audit && !(board.position_key & 255U))
++    scratch.thread->samples.emplace_back(board.position_key, depth);
+
+   // Quiescence tests the counter before incrementing it. Use the same
+   // offset here so a transition between searches cannot miss a clock poll.
+@@ -2019,6 +2025,8 @@
+                            : last_completed_score - result.score;
+       }
+       last_completed_result = result;
++      if (helper)
++        scratch.thread->completed = result;
+       last_completed_score = result.score;
+     }
+
+@@ -2285,6 +2293,12 @@
+     }
+   } scope{ctx, tls_lazy_thread};
+   tls_lazy_thread = &coordinator;
++  const bool audit = count && experiment_enabled("SKAKS_ROOT_AUDIT");
++  for (auto& worker : impl_->threads) {
++    worker.completed = {};
++    worker.audit = audit;
++    worker.samples.clear();
++  }
+   if (count) {
+     auto hp = params;
+     hp.time_manager = nullptr;
+@@ -2314,6 +2328,55 @@
+   if (count) {
+     ctx.finish();
+     result.nodes += ctx.helper_nodes.load(std::memory_order_relaxed);
++    coordinator.completed = result;
++    if (audit) {
++      // Only the coordinator writes diagnostics, after all workers are idle.
++      for (const auto& worker : impl_->threads) {
++        const auto& r = worker.completed;
++        std::cerr << "[worker] " << worker.id << ' ' << r.searched_depth << ' '
++                  << trace_move(r.best_move) << ' ' << r.score;
++        for (auto [key, d] : worker.samples)
++          std::cerr << ' ' << key << '/' << d;
++        std::cerr << '\n';
++      }
++    }
++    if (params.pv_count == 1 && !params.root_excluded_count &&
++        params.limits.use_time && !result.aborted && !result.from_syzygy &&
++        result.searched_depth >= 4 && !is_mate_score(result.score) &&
++        result.best_move.moving_pc != OccupancyType::empty) {
++      // Count only completed iterations within one ply of the coordinator.
++      // Keep its choice on ties, on mate scores, or with no equally deep PV.
++      auto votes = [&](const Move& move) {
++        int total = 0;
++        for (const auto& worker : impl_->threads) {
++          const auto& r = worker.completed;
++          if (r.searched_depth + 1 >= result.searched_depth &&
++              r.best_move.from == move.from && r.best_move.to == move.to &&
++              r.best_move.promo_pc == move.promo_pc && !is_mate_score(r.score))
++            ++total;
++        }
++        return total;
++      };
++      int support = votes(result.best_move);
++      const SearchResult* pick = &coordinator.completed;
++      for (const auto& worker : impl_->threads) {
++        const auto& r = worker.completed;
++        if (r.searched_depth < result.searched_depth || r.aborted ||
++            r.pv_length == 0 || is_mate_score(r.score) ||
++            orient_score(stm, r.score) < orient_score(stm, result.score) - 25)
++          continue;
++        const int n = votes(r.best_move);
++        if (n > support) {
++          support = n;
++          pick = &r;
++        }
++      }
++      if (pick != &coordinator.completed) {
++        const auto total = result.nodes;
++        result = *pick;
++        result.nodes = total;
++      }
++    }
+   }
+   return result;
+ }

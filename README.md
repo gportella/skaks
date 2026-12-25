@@ -68,10 +68,11 @@ CMake checks the two network files in `sf_nnue/` and downloads missing files int
 
 ## Versions
 
-The engine reports **0.22.0**. Use `git rev-parse --short HEAD` alongside the engine version when recording benchmarks.
+The engine reports **0.23.0**. Use `git rev-parse --short HEAD` alongside the engine version when recording benchmarks.
 
 | Version | Changes |
 | --- | --- |
+| 0.23.0 | Independent-root Lazy SMP, shared transposition bounds, quiescence probe reuse, tuning parameter fixes and an optional [profile-guided build](experiments/profile/README.md). |
 | 0.22.0 | Negamax, staged move generation, cached NNUE scores, filtered correction history, revised reductions and time management, reusable search workers, selective depth reporting and clock-aware Syzygy root probing. |
 | [0.21.1](https://github.com/gportella/skaks/commit/92aa81ef802fbd4eb420345f66322d07887a2e2b) | Protected root searches and quiescence fixes. |
 | [0.21.0](https://github.com/gportella/skaks/commit/a8713270ed8964e1cb8430c2d84775342a74aecb) | Stockfish 18 NNUE and UCI pondering. |
@@ -83,6 +84,19 @@ The engine reports **0.22.0**. Use `git rev-parse --short HEAD` alongside the en
 ## Results
 
 These are local Fastchess comparisons. Each opening was played twice with reversed colors. The sequential probability ratio tests (SPRTs) compared 0 against +20 logistic Elo at 5% error rates. The decision boundaries were ±2.94. A positive score at the game cap can still be inconclusive.
+
+### Skaks 0.23.0
+
+| Opponent | Threads | Wins | Draws | Losses | Score | LLR | Decision |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Skaks 0.20.12, local Ponder build | 8 | 100 | 6 | 0 | 97.17% | +2.96 | Passed |
+| Skaks 0.22.0 | 8 | 57 | 47 | 16 | 67.08% | +2.95 | Passed |
+| Sable 3.0.0 | 8 | 105 | 1 | 0 | 99.53% | +2.96 | Passed with clock caveat |
+| Sable 3.0.0 | 1 | 34 | 54 | 40 | 47.66% | −0.91 | Inconclusive |
+
+The eight-thread games used 0.5 seconds plus 5 ms per move and 128 MiB of hash per side. Sable reported zero depth and zero nodes on 34.5% of its recorded replies, which limits the result to this setup. With one thread, 32 MiB hash and 1 second plus 10 ms, that happened once in 10,999 replies. The [release gauntlet](experiments/profile/README.md#0230-release-gauntlet) includes the method and opening-pair results.
+
+### Earlier experiments
 
 | Change against its baseline | Threads | Wins | Losses | Draws | Score | LLR | Decision |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
@@ -149,11 +163,11 @@ PYTHONPATH=. python3 experiments/signals/lmr_pilot.py build/lmr-pilot
 
 ## Parallel search
 
-The coordinator searches the first move and can split later moves among persistent helpers. Each helper has its own NNUE state. Workers share the transposition table and finish outstanding tasks before a new search takes over.
+With multiple threads, Skaks uses Lazy SMP. Each persistent worker searches the full root with its own board, history and NNUE state. Helpers skip different intermediate depths and share moves and bounds through the transposition table. The coordinator handles root tablebases, manages the clock and chooses the move. Fixed-node searches stay single-threaded.
 
-In a separate eight-thread match, the independent-search prototype scored 77 wins, 57 losses and 58 draws against the worker pool. The SPRT was inconclusive at +1.25 LLR, so move splitting remains the default.
+In [two eight-thread SPRTs](experiments/profile/README.md#independent-roots-in-clock-games), the independent-root prototype scored 66.98% and 70.69% against the previous move-splitting engine. Both passed the 0 versus +20 Elo test at 0.5 seconds plus 5 ms per move with 128 MiB hash per side. These results apply to fast self-play on the test machine. They do not establish an external rating or a gain at longer controls.
 
-The [parallel search experiments](experiments/parallel/README.md) include a prototype where each worker searches the full position independently, a 130-position replay and a UCI stress test for cancellation, thread-count changes and pondering.
+UCI node totals include work from all workers, which can revisit the same positions. Live totals include completed helper iterations. Final totals also include interrupted work. Depth and selective depth refer to the coordinator. The [parallel search tools](experiments/parallel/README.md) include a replay suite and a stress test for cancellation, thread-count changes and pondering.
 
 <img src="assets/images/skaks-search-tree.png" alt="Skaks emblem with a king at the root of a chess search tree" width="360">
 

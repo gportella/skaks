@@ -1,0 +1,17 @@
+--- src/search.cpp
++++ src/search.cpp
+@@ -491,6 +491,14 @@
+     const int tentative = static_cast<int>(std::round(scaled));
+     reduction = std::clamp(tentative, 0, child_depth - 1);
+   }
++
++  // Test the last quiet replies in qsearch, verifying every alpha raise.
++  if (ctx.depth == 2 && child_depth == 1 && ctx.ply_from_root > 0 &&
++      !ctx.is_pv && !ctx.parent_in_check && !in_check_after_move &&
++      quiet_like && !king_move && !castle_move && !ctx.tt_move &&
++      !is_counter && !is_killer && history_score <= 0 && move_number >= 3 &&
++      ctx.alpha > -MATE_BOUND && ctx.beta < MATE_BOUND)
++    reduction = 1;
+
+   // Probe late exchanges at reduced depth. A score above alpha still
+   // triggers the full-depth verification below.

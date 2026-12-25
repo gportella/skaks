@@ -1,6 +1,8 @@
 # Parallel search experiments
 
-The default engine reuses worker threads, NNUE storage and a shared transposition table. The coordinator splits later moves among helpers. Each worker retains evaluation corrections between positions. A new game clears all correction tables. Replacing the worker pool also starts fresh tables. A search drains pending work before its evaluator and clock go out of scope.
+For current Lazy SMP results, see the [independent-root clock tests](../profile/README.md#independent-roots-in-clock-games). The experiments below describe the previous implementations.
+
+The earlier split engine reuses worker threads, NNUE storage and a shared transposition table. The coordinator splits later moves among helpers. Each worker retains evaluation corrections between positions. A new game clears all correction tables. Replacing the worker pool also starts fresh tables. A search drains pending work before its evaluator and clock go out of scope.
 
 The experimental patch gives each worker the full root position. Helpers stagger which iterative depths they search and share a transposition table. Only the coordinator controls the clock and reports the final move. The prototype still uses the task queue and does not add helper node counts to UCI output. Compare the designs at the same wall time.
 
@@ -18,7 +20,7 @@ python3 experiments/parallel/replay.py build/skaks build/short.jsonl --nodes 100
 For the independent-search prototype, apply the patch in a separate checkout with the same build settings and NNUE files. Keep the default release for comparison.
 
 ```sh
-git worktree add --detach ../skaks-independent HEAD
+git worktree add --detach ../skaks-independent 3b1b8fd
 git -C ../skaks-independent apply experiments/parallel/independent.patch
 cmake -S ../skaks-independent -B ../skaks-independent/build -DCMAKE_BUILD_TYPE=Release
 cmake --build ../skaks-independent/build --target skaks

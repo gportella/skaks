@@ -1,0 +1,33 @@
+--- src/search.cpp
++++ src/search.cpp
+@@ -108,6 +108,7 @@
+   std::uint64_t root_best_nodes = 0;
+   std::unique_ptr<RootOrdering> root_order;
+   bool root_lmr = false;
++  bool quiet_scout = false;
+   bool prioritize_checks = experiment_enabled("SKAKS_PRIORITIZE_CHECKS");
+   int root_stability = 0;
+   std::uint64_t node_limit = 0;
+@@ -557,8 +558,13 @@
+
+   if (need_full_search) {
+     const bool is_first_move = (move_number == 1);
++    // Retain full windows for forcing moves, the leading trio and retries.
++    const bool late_root = ctx.ply_from_root == 0 && scratch.quiet_scout &&
++        ctx.depth >= 2 && move_number > 3 && !scratch.retrying &&
++        quiet_like && !king_move && !castle_move && !in_check_after_move &&
++        !ctx.parent_in_check && !ctx.tt_move && !is_killer && !is_counter;
+     const bool use_pvs = ctx.allow_pvs && ctx.is_pv && !is_first_move &&
+-                         ctx.ply_from_root > 0 && mate_safe_window &&
++                         (ctx.ply_from_root > 0 || late_root) && mate_safe_window &&
+                          ctx.beta - ctx.alpha > 1;
+
+     if (use_pvs) {
+@@ -2008,6 +2014,7 @@
+   }
+   const bool multi_pv = params.pv_count > 1;
+   if (!multi_pv && static_excluded_count == 0) {
++    scratch.quiet_scout = true;
+     scratch.root_lmr = experiment_enabled("SKAKS_ROOT_LMR");
+     if (experiment_enabled("SKAKS_ROOT_ORDER")) {
+       scratch.root_order = std::make_unique<RootOrdering>();

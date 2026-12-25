@@ -1,0 +1,52 @@
+--- src/search.cpp
++++ src/search.cpp
+@@ -95,6 +95,9 @@
+
+   bool cutoff_history = experiment_enabled("SKAKS_CUTOFF_HISTORY");
+   bool trace_decisions = experiment_enabled("SKAKS_TRACE_DECISIONS");
++  bool lower_rfp = experiment_enabled("SKAKS_LOWER_RFP");
++  bool deeper_lmp = experiment_enabled("SKAKS_DEEPER_LMP");
++  bool deeper_futility = experiment_enabled("SKAKS_DEEPER_FUTILITY");
+   bool scale_rfp = experiment_enabled("SKAKS_SCALE_RFP");
+   bool protect_forcing_captures =
+       experiment_enabled("SKAKS_PROTECT_FORCING_CAPTURES");
+@@ -1173,7 +1176,9 @@
+   // reverse futility pruning: early cutoff in non-PV, non-check nodes
+   if (!restricted_search && !is_pv && depth >= 3 && depth <= 8 && !in_check) {
+     ensure_static_eval();
+-    const int base_margin = sparams.futility_margins[3];
++    const int base_margin = scratch.lower_rfp
++                                ? 3 * sparams.futility_margins[3] / 4
++                                : sparams.futility_margins[3];
+     const int margin = search_detail::reverse_margin(base_margin, depth, scratch.scale_rfp);
+     const int surplus = static_eval_corrected - beta;
+     if (surplus >= margin) {
+@@ -1596,8 +1601,8 @@
+     // LATE MOVE PRUNING, avoid searching very late quiet moves
+     // except in PV nodes or when in check
+     if (!is_pv && !parent_in_check && quiet_like && child_depth_lmp > 0 &&
+-        child_depth_lmp <= 3) {
+-      static constexpr int lmp_limits[4] = {0, 3, 6, 9};
++        child_depth_lmp <= (scratch.deeper_lmp ? 5 : 3)) {
++      static constexpr int lmp_limits[6] = {0, 3, 6, 9, 15, 23};
+       const int history_score = scratch.ordering.history_score(move);
+       const bool is_counter = (counter_code != 0 && move_code == counter_code);
+       bool is_killer = false;
+@@ -1657,12 +1662,13 @@
+     }
+     // futility pruning for quiet moves in non-PV nodes
+     // conditions for futility pruning
+-    if (moves_tried > 0 && !is_pv && quiet_like && child_depth_lmp <= 3 &&
++    if (moves_tried > 0 && !is_pv && quiet_like &&
++        child_depth_lmp <= (scratch.deeper_futility ? 5 : 3) &&
+         child_depth_lmp >= 0 && !parent_in_check) {
+       ensure_static_eval();
+-      const auto margin =
+-          search_params()
+-              .futility_margins[static_cast<std::size_t>(child_depth_lmp)];
++      const int margin = child_depth_lmp > 3
++          ? sparams.futility_margins[3] + 150 * (child_depth_lmp - 3)
++          : sparams.futility_margins[static_cast<std::size_t>(child_depth_lmp)];
+       const int extra = depth == 1 ? 71 : 0;
+       if (static_eval_corrected + margin + extra <= alpha) {
+         if (search_stats_enabled()) {

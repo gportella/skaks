@@ -151,6 +151,35 @@ TEST(SearchRoot, PutsChecksAfterHashMoveAndKeepsTiesStable) {
   EXPECT_EQ(moves, expected);
 }
 
+TEST(SearchRoot, QuietChallengerCanReplaceTheFirstIterationLeader) {
+  // At depth one all moves tie. Only after Black replies does the
+  // evaluator prefer the chosen pawn push. Try enough pushes to hit
+  // late challengers regardless of the initial move ordering.
+  for (int file = 0; file < 8; ++file) {
+    auto board = chess::initial_board(chess::kStartFEN);
+    const int target = 16 + file;
+    const chess::EvaluatorFn evaluator =
+        [target](const chess::Board& current, chess::NnueAdapter*) {
+          const auto pawns = current.pieces_bb[static_cast<std::size_t>(
+              chess::Piece::wP)];
+          return current.side_to_move == SideToMove::White &&
+                         (pawns & (1ULL << target))
+                     ? 40
+                     : 0;
+        };
+    // Keep the depth-one root move in the TT so that internal iterative
+    // reduction does not turn the second iteration into another depth one.
+    chess::TranspositionTable tt;
+    chess::SearchParameters params{};
+    params.depth = 2;
+    const auto result = chess::search_position(
+        board, board.side_to_move, params, evaluator, nullptr, &tt);
+    EXPECT_EQ(result.score, 40) << file;
+    EXPECT_EQ(result.best_move.to, target) << file;
+    EXPECT_GE(result.pv_length, 2) << file;
+  }
+}
+
 TEST(SearchPvsRetry, RetriesOnFailHigh) {
   EXPECT_TRUE(chess::search_detail::should_retry_pvs(20, 20));
   EXPECT_TRUE(chess::search_detail::should_retry_pvs(25, 20));
@@ -212,6 +241,34 @@ TEST(SearchRestrictedTT, AllExcludedMovesLeaveNoFallbackMove) {
   const auto result = chess::search_position(board, stm, params, evaluator);
   EXPECT_EQ(result.best_move.moving_pc, chess::OccupancyType::empty);
   EXPECT_EQ(result.outcome, chess::SearchResult::Outcome::InProgress);
+}
+
+TEST(SearchQuiescenceTT, ReusesEntryProbeOnlyAtTheHandoff) {
+  auto board = chess::initial_board("4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1");
+  const auto child = chess::initial_board("4k3/8/8/3P4/8/8/8/4K3 b - - 0 1");
+  chess::TranspositionTable tt;
+  tt.store(chess::search_detail::tt_key(child), 1, 125,
+           chess::TranspositionFlag::Exact, chess::Move{}, 1);
+  chess::TranspositionEntry prior{};
+  prior.key = chess::search_detail::tt_key(board);
+  prior.depth = 1;
+  prior.flag = chess::TranspositionFlag::Exact;
+  prior.score = 75;
+  chess::QuiescenceBudget budget{};
+  budget.entry_tt = &prior;
+  std::uint64_t nodes = 0;
+  const chess::EvaluatorFn evaluator =
+      [](const chess::Board&, chess::NnueAdapter*) { return 0; };
+  const auto search = [&] {
+    return chess::quiescence(board, -chess::INF, chess::INF, SideToMove::White,
+                             evaluator, nullptr, nodes, budget, &tt);
+  };
+  EXPECT_EQ(search(), 75);
+  EXPECT_EQ(nodes, 1U);
+  // A root miss must not suppress the cached reply to exd5.
+  prior = {};
+  EXPECT_EQ(search(), 125);
+  EXPECT_EQ(nodes, 3U);
 }
 
 TEST(SearchQuiescenceBudget, NodeLimitAbortsAndUnwindsTheCapture) {
@@ -860,4 +917,70 @@ TEST(SearchPruning, MateDistanceKeepsAnImprovingMateInsideTheWindow) {
     EXPECT_FALSE(mate_distance_cutoff(-INF, losing + 1, ply));
     EXPECT_FALSE(mate_distance_cutoff(-1, 0, ply));
   }
+}
+
+TEST(SearchWorkers, ParallelSearchPublishesOnlyCoordinatorInfoAndRespectsNodeCaps) {
+  using namespace chess;
+  SearchWorkers workers;
+  auto board = initial_board(kStartFEN);
+  const auto original = board.position_key;
+  const auto owner = std::this_thread::get_id();
+  std::atomic<int> helper_evals{0};
+  const EvaluatorFn evaluate = [&](const Board& position, NnueAdapter*) {
+    if (std::this_thread::get_id() != owner)
+      ++helper_evals;
+    return position.material_score;
+  };
+  SearchParameters params{};
+  params.depth = 5;
+  std::uint64_t last_nodes = 0;
+  params.info_callback = [&](const SearchResult& info) {
+    ASSERT_EQ(std::this_thread::get_id(), owner);
+    EXPECT_GE(info.nodes, last_nodes);
+    last_nodes = info.nodes;
+  };
+  for (int pass = 0; pass < 2; ++pass) {
+    last_nodes = 0;
+    helper_evals = 0;
+    params.limits = {};
+    auto result = workers.run(board, board.side_to_move, params, evaluate,
+                              nullptr, nullptr, 0, 2);
+    EXPECT_EQ(result.searched_depth, params.depth);
+    EXPECT_GT(helper_evals.load(), 0);
+    EXPECT_GT(last_nodes, 0u);
+    EXPECT_GE(result.nodes, last_nodes);
+    EXPECT_EQ(board.position_key, original);
+
+    last_nodes = 0;
+    helper_evals = 0;
+    params.limits.use_nodes = true;
+    params.limits.node_limit = 200;
+    result = workers.run(board, board.side_to_move, params, evaluate,
+                         nullptr, nullptr, 0, 2);
+    EXPECT_EQ(result.nodes, 200u);
+    EXPECT_EQ(helper_evals.load(), 0);
+    EXPECT_LE(last_nodes, result.nodes);
+    EXPECT_EQ(board.position_key, original);
+  }
+}
+
+TEST(SearchWorkers, JoinsRootWorkersIfInfoCallbackThrows) {
+  using namespace chess;
+  SearchWorkers workers;
+  auto board = initial_board(kStartFEN);
+  const auto original = board.position_key;
+  const EvaluatorFn evaluate = [](const Board& position, NnueAdapter*) {
+    return position.material_score;
+  };
+  SearchParameters params{};
+  params.depth = 4;
+  struct Stop {};
+  params.info_callback = [](const SearchResult&) { throw Stop{}; };
+  EXPECT_THROW(workers.run(board, board.side_to_move, params, evaluate,
+                           nullptr, nullptr, 0, 2), Stop);
+  params.info_callback = nullptr;
+  const auto result = workers.run(board, board.side_to_move, params, evaluate,
+                                  nullptr, nullptr, 0, 2);
+  EXPECT_EQ(result.searched_depth, params.depth);
+  EXPECT_EQ(board.position_key, original);
 }

@@ -17,8 +17,9 @@ struct QuiescenceBudget {
   bool (*stop_requested)(void* context, std::uint64_t nodes) = nullptr;
   void* context = nullptr;
   TTScorePolicy tt_policy = TTScorePolicy::Tighten;
-  // Negamax may have just probed this exact position.
-  bool entry_tt_miss = false;
+  // Borrow the caller's probe for qply zero only. A negative depth denotes
+  // a miss. Standalone callers leave this null and probe normally.
+  const TranspositionEntry* entry_tt = nullptr;
 };
 
 namespace search_detail {

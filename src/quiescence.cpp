@@ -136,10 +136,14 @@ std::optional<int> quiescence_impl(
   uint32_t tt_move_code = 0;
 
   // TT probe: tighten window or return cached cutoff/score
-  if (tt && !(qply == 0 && budget.entry_tt_miss)) {
+  const auto* prior = qply == 0 ? budget.entry_tt : nullptr;
+  if (tt && (!prior || prior->depth >= 0)) {
     TranspositionEntry e;
     bool hit = false;
-    if (search_stats_enabled()) {
+    if (prior) {
+      e = *prior;
+      hit = true;
+    } else if (search_stats_enabled()) {
       const auto start = std::chrono::steady_clock::now();
       hit = tt->probe(search_detail::tt_key(board), e);
       const auto end = std::chrono::steady_clock::now();

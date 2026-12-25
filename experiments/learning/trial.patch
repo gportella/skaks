@@ -1,0 +1,100 @@
+--- src/search.cpp
++++ src/search.cpp
+@@ -19,6 +19,7 @@
+ #include "chess/syzygy.hpp"
+ #include "chess/time_manager.hpp"
+ #include "chess/types_io.hpp"
++#include "chess/zobrist.hpp"
+
+ #include <algorithm>
+ #include <array>
+@@ -93,6 +94,8 @@
+                                    : TTScorePolicy::Tighten;
+   }
+
++  bool piece_keys = experiment_enabled("SKAKS_PIECE_KEYS");
++  bool alpha_rewards = experiment_enabled("SKAKS_ALPHA_REWARDS");
+   bool cutoff_history = experiment_enabled("SKAKS_CUTOFF_HISTORY");
+   bool trace_decisions = experiment_enabled("SKAKS_TRACE_DECISIONS");
+   bool scale_rfp = experiment_enabled("SKAKS_SCALE_RFP");
+@@ -785,6 +788,7 @@
+   LazySmpContext* context = nullptr;
+   std::unique_ptr<NnueAdapter> nnue_adapter = nullptr;
+   std::unique_ptr<EvalCorrectionHistory> corr = nullptr;
++  std::unique_ptr<MoveOrderingTables> retained;
+   int id = 0;
+ };
+
+@@ -1152,8 +1156,24 @@
+   bool corr_keys_ready = false;
+   auto ensure_corr_keys = [&]() {
+     if (!corr_keys_ready) {
+-      pkey = pawn_key(board);
+-      npkey = nonpawn_key(board);
++      if (scratch.piece_keys) {
++        const auto& z = zobrist_table();
++        for (auto piece : {Piece::wP, Piece::bP}) {
++          auto pawns = board.pieces_bb[static_cast<std::size_t>(piece)];
++          while (pawns) {
++            pkey ^= z.piece[static_cast<std::size_t>(piece)][to_index(poplsb(pawns))];
++          }
++        }
++        // Remove the pawn and rule components from the existing key.
++        npkey = board.position_key ^ pkey ^ z.castle[to_mask(board.castling_rights)];
++        if (board.side_to_move == SideToMove::Black)
++          npkey ^= z.sideToMove;
++        if (board.en_passant >= 0 && ep_capture_available(board))
++          npkey ^= z.enPassantFile[file_of(board.en_passant)];
++      } else {
++        pkey = pawn_key(board);
++        npkey = nonpawn_key(board);
++      }
+       corr_keys_ready = true;
+     }
+   };
+@@ -1523,7 +1543,8 @@
+         pv.insert(pv.end(), continuation.begin(), continuation.end());
+         best.pv_length = static_cast<int>(pv.size());
+       }
+-      if (!scratch.cutoff_history) {
++      if (!scratch.cutoff_history &&
++          (!scratch.alpha_rewards || score_value > alpha)) {
+         update_history(scratch, current_move, depth, true);
+         record_counter(scratch, parent_move, current_move);
+         record_continuation(scratch, parent_move, current_move, depth, true);
+@@ -1913,6 +1934,8 @@
+   if (scratch.thread) {
+     scratch.nnue_adapter = scratch.thread->nnue_adapter.get();
+     scratch.corr = scratch.thread->corr.get();
++    if (scratch.thread->retained)
++      scratch.ordering = *scratch.thread->retained;
+     if (!scratch.corr) {
+       corr_owner = std::make_unique<EvalCorrectionHistory>();
+       scratch.corr = corr_owner.get();
+@@ -2429,6 +2452,8 @@
+               << '\n';
+   }
+
++  if (scratch.thread && scratch.thread->retained)
++    *scratch.thread->retained = scratch.ordering;
+   return final_result;
+ }
+
+@@ -2449,6 +2474,8 @@
+       auto& thread = threads[static_cast<std::size_t>(i)];
+       thread.context = &context;
+       thread.id = i;
++      if (i == 0 && experiment_enabled("SKAKS_KEEP_ORDERING"))
++        thread.retained = std::make_unique<MoveOrderingTables>();
+       thread.nnue_adapter = std::make_unique<NnueAdapter>();
+       thread.corr = std::make_unique<EvalCorrectionHistory>();
+       if (i == 0) {
+@@ -2501,6 +2528,8 @@
+   if (impl_) {
+     for (auto& thread : impl_->threads) {
+       *thread.corr = EvalCorrectionHistory{};
++      if (thread.retained)
++        thread.retained->reset();
+     }
+   }
+ }

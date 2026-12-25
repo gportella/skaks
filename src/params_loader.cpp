@@ -439,6 +439,31 @@ bool parse_search(const YAML::Node& search_node, chess::SearchParams& search,
     error = "null-move parameters must be non-negative; divisor > 0";
     return false;
   }
+  auto bounded = [&](const char* key, int& value, int lo, int hi) {
+    if (!parse_field(key, value))
+      return false;
+    if (value < lo || value > hi) {
+      error = std::string(key) + " must be between " + std::to_string(lo) +
+              " and " + std::to_string(hi);
+      return false;
+    }
+    return true;
+  };
+  if (!bounded("razor_margin_bonus", search.razor_margin_bonus, 0, 400) ||
+      !bounded("probcut_margin", search.probcut_margin, 0, 600) ||
+      !bounded("probcut_reduction", search.probcut_reduction, 1, 6) ||
+      !bounded("probcut_max_captures", search.probcut_max_captures, 1, 16) ||
+      !bounded("see_capture_threshold", search.see_capture_threshold, 0, 200) ||
+      !bounded("see_capture_max_value", search.see_capture_max_value, 0, 900) ||
+      !parse_int_array(search_node, "futility_margins", search.futility_margins,
+                       error))
+    return false;
+  for (const int margin : search.futility_margins) {
+    if (margin < 0 || margin > 10000) {
+      error = "futility_margins must be between 0 and 10000";
+      return false;
+    }
+  }
   if (!parse_field_double("lmr_intercept", search.lmr_intercept))
     return false;
   if (!parse_field_double("lmr_divisor", search.lmr_divisor))

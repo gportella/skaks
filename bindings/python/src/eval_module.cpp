@@ -230,6 +230,15 @@ py::dict bench_movegen(const std::vector<std::string>& fens, int iterations,
                   "moves_per_sec"_a = moves_per_sec, "mode"_a = mode);
 }
 
+void assign_pruning_options(const py::dict& s, chess::SearchParams& params) {
+  assign_if_present(s, "razor_margin_bonus", params.razor_margin_bonus);
+  assign_if_present(s, "probcut_margin", params.probcut_margin);
+  assign_if_present(s, "probcut_reduction", params.probcut_reduction);
+  assign_if_present(s, "probcut_max_captures", params.probcut_max_captures);
+  assign_if_present(s, "see_capture_threshold", params.see_capture_threshold);
+  assign_if_present(s, "see_capture_max_value", params.see_capture_max_value);
+}
+
 chess::EngineParams params_from_dict(const py::dict& root) {
   chess::EngineParams params = chess::default_engine_params();
 
@@ -333,6 +342,7 @@ chess::EngineParams params_from_dict(const py::dict& root) {
 
   if (root.contains("search")) {
     auto s = py::cast<py::dict>(root["search"]);
+    assign_pruning_options(s, params.search);
     assign_if_present(s, "aspiration_window_initial",
                       params.search.aspiration_window_initial);
     assign_if_present(s, "aspiration_window_max",
@@ -363,6 +373,7 @@ chess::EngineParams params_from_dict(const py::dict& root) {
 
   if (root.contains("search_nnue")) {
     auto s = py::cast<py::dict>(root["search_nnue"]);
+    assign_pruning_options(s, params.search_nnue);
     assign_if_present(s, "aspiration_window_initial",
                       params.search_nnue.aspiration_window_initial);
     assign_if_present(s, "aspiration_window_max",

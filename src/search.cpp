@@ -27,10 +27,10 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdlib>
-#include <deque>
+#include <functional>
 #include <iostream>
 #include <memory>
-#include <new>
+#include <mutex>
 #include <optional>
 #include <thread>
 #include <utility>
@@ -43,9 +43,9 @@
 #define CHESS_USE_POSIX_THREADS 0
 #endif
 
-// The coordinator splits later moves into independent tasks. Each engine
-// keeps its helpers and NNUE storage between searches. The queue is drained
-// before any per-search evaluator, clock or cancellation state can expire.
+// Persistent Lazy SMP workers search private copies of the root. Only the
+// coordinator controls time and reports the PV. The shared TT transfers
+// bounds and move hints between searches without synchronizing each node.
 
 namespace chess {
 
@@ -71,7 +71,7 @@ bool experiment_enabled(const char* name, bool default_enabled = false) {
   return value ? value[0] == '1' && value[1] == '\0' : default_enabled;
 }
 
-// Only the coordinator writes root effort, including results from SMP helpers.
+// Each root search tracks its own effort.
 // Keep retries in the same iteration separate from the last completed depth.
 struct RootOrdering {
   search_detail::RootEffort previous{};
@@ -108,13 +108,13 @@ struct SearchScratch {
   std::uint64_t root_best_nodes = 0;
   std::unique_ptr<RootOrdering> root_order;
   bool root_lmr = false;
+  bool quiet_scout = false;
   bool prioritize_checks = experiment_enabled("SKAKS_PRIORITIZE_CHECKS");
   int root_stability = 0;
   std::uint64_t node_limit = 0;
   bool use_nodes = false;
   int max_ply = 0;
   std::atomic<bool>* abort_requested = nullptr;
-  std::atomic<bool>* local_abort = nullptr;
   LazySmpThread* thread = nullptr;
   struct EvalCorrectionHistory* corr = nullptr;
 };
@@ -155,12 +155,6 @@ inline bool should_abort_due_to_time(SearchScratch& scratch,
       scratch.abort_requested->load(std::memory_order_relaxed)) {
     return true;
   }
-  if (scratch.local_abort &&
-      scratch.local_abort->load(std::memory_order_relaxed)) {
-    return true;
-  }
-  // Poll the clock at the same cadence as quiescence. Node limits and
-  // explicit stop requests are still checked on every main-search node.
   if (!poll_clock || !scratch.time_manager || !scratch.time_manager->enabled()) {
     return false;
   }
@@ -178,9 +172,9 @@ std::optional<int> search_quiescence(
     const EvaluatorFn& evaluator, SearchScratch& scratch, std::uint64_t& nodes,
     TranspositionTable* tt, int ply, bool is_pv,
     std::optional<int> raw_eval = std::nullopt,
-    bool entry_tt_miss = false) {
+    const TranspositionEntry* entry_tt = nullptr) {
   QuiescenceBudget budget{};
-  budget.entry_tt_miss = entry_tt_miss;
+  budget.entry_tt = entry_tt;
   budget.tt_policy = scratch.tt_policy(is_pv);
   budget.node_limit = scratch.use_nodes ? scratch.node_limit : 0;
   budget.context = &scratch;
@@ -557,9 +551,15 @@ MoveEvaluationResult evaluate_move(Board& board, const Move& move,
 
   if (need_full_search) {
     const bool is_first_move = (move_number == 1);
+    // Retain full windows for forcing moves, the leading trio and retries.
+    const bool late_root =
+        ctx.ply_from_root == 0 && scratch.quiet_scout && ctx.depth >= 2 &&
+        move_number > 3 && !scratch.retrying && quiet_like && !king_move &&
+        !castle_move && !in_check_after_move && !ctx.parent_in_check &&
+        !ctx.tt_move && !is_killer && !is_counter;
     const bool use_pvs = ctx.allow_pvs && ctx.is_pv && !is_first_move &&
-                         ctx.ply_from_root > 0 && mate_safe_window &&
-                         ctx.beta - ctx.alpha > 1;
+                         (ctx.ply_from_root > 0 || late_root) &&
+                         mate_safe_window && ctx.beta - ctx.alpha > 1;
 
     if (use_pvs) {
       child = run_search(search_depth, ctx.alpha, scout_beta, false, true);
@@ -594,7 +594,7 @@ MoveEvaluationResult evaluate_move(Board& board, const Move& move,
         }
       }
     } else {
-      // Root PVS is disabled, so later root moves can get a wide window too.
+      // Unscouted root challengers still get a wide window.
       // Protect those searches from non-PV pruning and TT score cutoffs.
       const bool root_full_window =
           ctx.is_pv && ctx.ply_from_root == 0 && ctx.beta - ctx.alpha > 1;
@@ -638,138 +638,42 @@ MoveEvaluationResult evaluate_move(Board& board, const Move& move,
   return output;
 }
 
-struct LazySmpResult {
-  int max_ply = 0;
-  Move move;
-  int move_number = 0;
-  SearchResult child;
-  int score = 0;
-  std::uint64_t nodes = 0;
-  bool aborted = false;
-};
-
-struct LazySmpSplitPoint {
-  void add_task() {
-    pending.fetch_add(1, std::memory_order_relaxed);
-  }
-
-  void submit(LazySmpResult&& result) {
-    {
-      std::lock_guard<std::mutex> lock(mutex);
-      ready.emplace_back(std::move(result));
-    }
-    pending.fetch_sub(1, std::memory_order_relaxed);
-    cv.notify_one();
-  }
-
-  bool try_pop(LazySmpResult& out) {
-    std::lock_guard<std::mutex> lock(mutex);
-    if (ready.empty()) {
-      return false;
-    }
-    out = std::move(ready.back());
-    ready.pop_back();
-    return true;
-  }
-
-  bool wait_pop(LazySmpResult& out) {
-    std::unique_lock<std::mutex> lock(mutex);
-    cv.wait(lock, [&]() {
-      return !ready.empty() || pending.load(std::memory_order_relaxed) == 0;
-    });
-    if (ready.empty()) {
-      return false;
-    }
-    out = std::move(ready.back());
-    ready.pop_back();
-    return true;
-  }
-
-  bool has_pending() const {
-    return pending.load(std::memory_order_relaxed) > 0;
-  }
-
-  std::mutex mutex;
-  std::condition_variable cv;
-  std::vector<LazySmpResult> ready;
-  std::atomic<bool> cancel_flag{false};
-  std::atomic<int> pending{0};
-};
-
-struct LazySmpTask {
-  // Snapshot ordering directly into the helper's private search state.
-  // Avoid zeroing and copying the large history tables again on dequeue.
-  explicit LazySmpTask(const MoveOrderingTables& ordering)
-      : scratch{.ordering = ordering} {}
-
-  SearchScratch scratch;
-  std::shared_ptr<LazySmpSplitPoint> split_point;
-  Board board;
-  MoveHistory history;
-  KillerTable killers;
-  bool has_history = false;
-  bool has_killers = false;
-  Move move{};
-  int move_number = 0;
-  MoveEvaluationContext eval_ctx;
-  bool has_parent_move = false;
-  Move parent_move_storage{};
-  std::atomic<bool>* abort_flag = nullptr;
-
-  static void* operator new(std::size_t size) {
-    return ::operator new(size,
-                          static_cast<std::align_val_t>(alignof(LazySmpTask)));
-  }
-
-  static void operator delete(void* ptr) noexcept {
-    ::operator delete(ptr, static_cast<std::align_val_t>(alignof(LazySmpTask)));
-  }
-
-  static void operator delete(void* ptr, std::size_t size) noexcept {
-    (void)size;
-    ::operator delete(ptr, static_cast<std::align_val_t>(alignof(LazySmpTask)));
-  }
-};
-
 struct LazySmpContext {
-  std::mutex queue_mutex;
-  std::condition_variable queue_cv;
-  std::condition_variable idle_cv;
-  std::size_t active = 0;
-  std::deque<std::unique_ptr<LazySmpTask>> queue;
-  bool shutting_down = false;
+  std::mutex mutex;
+  std::condition_variable start, idle;
+  std::function<void(LazySmpThread&)> job;
+  std::size_t helpers = 0;
+  std::size_t remaining = 0;
+  std::uint64_t generation = 0;
+  bool shutdown = false;
+  std::atomic<bool> stop_helpers{false};
+  std::atomic<std::uint64_t> helper_nodes{0};
 
-  const EvaluatorFn* evaluator = nullptr;
-  TranspositionTable* tt = nullptr;
-  TimeManager* time_manager = nullptr;
-  std::atomic<bool> internal_abort{false};
-  std::atomic<bool>* abort_flag = nullptr;
-  int helper_count = 0;
-  int min_split_depth = 5;
-
-  void enqueue(std::unique_ptr<LazySmpTask> task) {
+  // Publish one immutable job per generation. A fast helper cannot claim
+  // a second worker's slot, even if it finishes before that worker wakes.
+  void launch(std::function<void(LazySmpThread&)> next) {
     {
-      std::lock_guard<std::mutex> lock(queue_mutex);
-      queue.emplace_back(std::move(task));
+      std::lock_guard lock(mutex);
+      stop_helpers.store(false, std::memory_order_relaxed);
+      helper_nodes.store(0, std::memory_order_relaxed);
+      job = std::move(next);
+      remaining = helpers;
+      ++generation;
     }
-    queue_cv.notify_one();
+    start.notify_all();
   }
 
-  void drain() {
-    std::unique_lock<std::mutex> lock(queue_mutex);
-    idle_cv.wait(lock, [&] { return queue.empty() && active == 0; });
-    evaluator = nullptr;
-    tt = nullptr;
-    time_manager = nullptr;
-    abort_flag = nullptr;
+  void finish() {
+    stop_helpers.store(true, std::memory_order_relaxed);
+    std::unique_lock lock(mutex);
+    idle.wait(lock, [&] { return remaining == 0; });
+    job = {};
   }
 
   void stop() {
-    {
-      std::lock_guard<std::mutex> lock(queue_mutex);
-      shutting_down = true;
-    }
-    queue_cv.notify_all();
+    std::lock_guard lock(mutex);
+    shutdown = true;
+    start.notify_all();
   }
 };
 
@@ -783,76 +687,22 @@ struct LazySmpThread {
 
 thread_local LazySmpThread* tls_lazy_thread = nullptr;
 
-void execute_lazy_task(LazySmpTask& task, LazySmpThread& thread) {
-  LazySmpContext* ctx = thread.context;
-  if (!ctx) {
-    return;
-  }
-
-  auto& scratch = task.scratch;
-  scratch.history = task.has_history ? &task.history : nullptr;
-  scratch.killers = task.has_killers ? &task.killers : nullptr;
-  scratch.tt = ctx->tt;
-  scratch.time_manager = ctx->time_manager;
-  scratch.abort_requested = task.abort_flag ? task.abort_flag : ctx->abort_flag;
-  scratch.local_abort = &task.split_point->cancel_flag;
-  scratch.thread = &thread;
-  scratch.corr = thread.corr.get();
-  // A queued task can expire before a helper starts it. Always notify the
-  // split point, including when we can skip the NNUE reset.
-  if (should_abort_due_to_time(scratch, 0, true)) {
-    LazySmpResult skipped{};
-    skipped.move = task.move;
-    skipped.move_number = task.move_number;
-    skipped.aborted = true;
-    skipped.child = make_aborted_result();
-    task.split_point->submit(std::move(skipped));
-    return;
-  }
-  thread.nnue_adapter->reset(task.board);
-  scratch.nnue_adapter = thread.nnue_adapter.get();
-
-  std::uint64_t nodes = 0;
-  MoveEvaluationContext eval_ctx = task.eval_ctx;
-  if (task.has_parent_move) {
-    eval_ctx.parent_move = &task.parent_move_storage;
-  } else {
-    eval_ctx.parent_move = nullptr;
-  }
-
-  MoveEvaluationResult eval = evaluate_move(task.board, task.move, eval_ctx,
-                                            scratch, nodes, *ctx->evaluator);
-
-  LazySmpResult result{};
-  result.max_ply = scratch.max_ply;
-  result.move = task.move;
-  result.move_number = task.move_number;
-  result.child = std::move(eval.child);
-  result.score = eval.score;
-  result.nodes = nodes;
-  result.aborted = eval.aborted;
-
-  task.split_point->submit(std::move(result));
-}
-
 void lazy_worker_loop(LazySmpThread& thread) {
   tls_lazy_thread = &thread;
   auto& ctx = *thread.context;
-  std::unique_lock<std::mutex> lock(ctx.queue_mutex);
+  std::uint64_t seen = 0;
+  std::unique_lock lock(ctx.mutex);
   for (;;) {
-    ctx.queue_cv.wait(lock, [&] { return ctx.shutting_down || !ctx.queue.empty(); });
-    if (ctx.queue.empty()) {
+    ctx.start.wait(lock, [&] { return ctx.shutdown || seen != ctx.generation; });
+    if (ctx.shutdown) {
       break;
     }
-    auto task = std::move(ctx.queue.front());
-    ctx.queue.pop_front();
-    ++ctx.active;
+    seen = ctx.generation;
     lock.unlock();
-    execute_lazy_task(*task, thread);
-    task.reset();
+    ctx.job(thread);
     lock.lock();
-    if (--ctx.active == 0 && ctx.queue.empty()) {
-      ctx.idle_cv.notify_one();
+    if (--ctx.remaining == 0) {
+      ctx.idle.notify_one();
     }
   }
   tls_lazy_thread = nullptr;
@@ -1071,7 +921,7 @@ SearchResult negamax(Board& board, int depth, int alpha, int beta,
 
     const auto qs_raw = search_quiescence(board, alpha, beta, stm, evaluator,
                                           scratch, nodes, tt, ply, is_pv,
-                                          std::nullopt, !tt_hit);
+                                          std::nullopt, &cached_entry);
     if (!qs_raw) {
       return make_aborted_result();
     }
@@ -1256,7 +1106,7 @@ SearchResult negamax(Board& board, int depth, int alpha, int beta,
     if (static_eval_corrected + razor_margin <= alpha) {
       const auto qs_raw = search_quiescence(board, alpha, beta, stm, evaluator,
                                             scratch, nodes, tt, ply, is_pv,
-                                            raw_eval, !tt_hit);
+                                            raw_eval, &cached_entry);
       if (!qs_raw) {
         return make_aborted_result();
       }
@@ -1445,7 +1295,7 @@ SearchResult negamax(Board& board, int depth, int alpha, int beta,
       current_eval && ancestors.grandparent &&
       *current_eval > *ancestors.grandparent;
 
-  // Prepare move evaluation context for SMP tasks and main loop
+  // Prepare the move evaluation context.
   MoveEvaluationContext move_ctx{};
   move_ctx.depth = depth;
   move_ctx.is_pv = is_pv;
@@ -1460,30 +1310,15 @@ SearchResult negamax(Board& board, int depth, int alpha, int beta,
   move_ctx.child_ancestors = {current_eval, ancestors.parent};
   move_ctx.allow_pvs = true;
 
-  LazySmpThread* smp_thread = scratch.thread ? scratch.thread : tls_lazy_thread;
-  LazySmpContext* smp_ctx = smp_thread ? smp_thread->context : nullptr;
-  // Keep node-limited searches serial while reusing coordinator history.
-  const bool smp_supported = !scratch.use_nodes && smp_ctx &&
-                             smp_ctx->helper_count > 0 && smp_thread->id == 0;
-  std::shared_ptr<LazySmpSplitPoint> split_point;
-  LazySmpSplitPoint* split_raw = nullptr;
-  // done setting up SMP split point and tasks
-
   // The picker still needs the legal list after a failed TT move. Track
-  // completed quiet moves separately, including SMP results.
+  // completed quiet moves separately.
   MoveList failed_quiets;
   std::size_t failed_count = 0;
-  bool cutoff_triggered = false;
   bool any_move_searched = false;
 
-  // Lambda to apply the result of a move evaluation, whether from
-  // the main thread or from an SMP helper
   auto apply_result = [&](const Move& current_move,
                           const SearchResult& child_result,
                           int score_value, std::uint64_t move_nodes) -> bool {
-    if (cutoff_triggered) {
-      return true;
-    }
     const bool first_result = !any_move_searched;
     any_move_searched = true;
 
@@ -1539,8 +1374,7 @@ SearchResult negamax(Board& board, int depth, int alpha, int beta,
             current_move.captured_pc, current_move.promo_pc, current_move.flags);
       }
     }
-    // A split can return out of order. Count only serial, ordinary non-PV nodes.
-    if (!is_pv && !restricted_search && !split_raw && search_stats_enabled()) {
+    if (!is_pv && !restricted_search && search_stats_enabled()) {
       auto& stats = search_stats();
       if (cutoff_now) {
         stats.move_cutoffs.fetch_add(1, std::memory_order_relaxed);
@@ -1558,12 +1392,8 @@ SearchResult negamax(Board& board, int depth, int alpha, int beta,
       }
     }
     if (cutoff_now) {
-      cutoff_triggered = true;
       if (quiet_like) {
         store_killer_move(scratch, ply, current_move);
-      }
-      if (split_raw) {
-        split_raw->cancel_flag.store(true, std::memory_order_relaxed);
       }
     }
 
@@ -1687,47 +1517,6 @@ SearchResult negamax(Board& board, int depth, int alpha, int beta,
           depth, move_number, scratch.root_stability);
     }
 
-    const bool can_split =
-        smp_supported && depth >= smp_ctx->min_split_depth && move_number > 1;
-
-    // SPLIT POINT CREATION AND TASK ENQUEUEING for SMP
-    if (can_split) {
-      if (!split_point) {
-        split_point = std::make_shared<LazySmpSplitPoint>();
-        split_raw = split_point.get();
-      }
-
-      auto task = std::make_unique<LazySmpTask>(scratch.ordering);
-      task->scratch.retrying = scratch.retrying;
-      task->split_point = split_point;
-      task->board = board;
-      task->move = move;
-      task->move_number = move_number;
-      task->eval_ctx = move_ctx;
-      task->eval_ctx.move_number = move_number;
-      task->eval_ctx.alpha = alpha;
-      task->eval_ctx.beta = beta;
-      task->eval_ctx.allow_pvs = false;
-      task->eval_ctx.parent_move = nullptr;
-      task->eval_ctx.parent_in_check = parent_in_check;
-      task->has_history = scratch.history != nullptr;
-      if (task->has_history) {
-        task->history = *scratch.history;
-      }
-      task->has_killers = scratch.killers != nullptr;
-      if (task->has_killers) {
-        task->killers = *scratch.killers;
-      }
-      task->has_parent_move = parent_move != nullptr;
-      if (task->has_parent_move) {
-        task->parent_move_storage = *parent_move;
-      }
-      task->abort_flag = smp_ctx->abort_flag;
-      split_point->add_task();
-      smp_ctx->enqueue(std::move(task));
-      continue;
-    }
-
     // ACTUAL MOVE EVALUATION IN THE MAIN THREAD
     // recursive call to negamax happens inside evaluate_move()
     const auto nodes_before_move = nodes;
@@ -1735,52 +1524,14 @@ SearchResult negamax(Board& board, int depth, int alpha, int beta,
         evaluate_move(board, move, move_ctx, scratch, nodes, evaluator);
 
     if (eval.aborted) {
-      if (split_raw) {
-        split_raw->cancel_flag.store(true, std::memory_order_relaxed);
-      }
       return eval.child;
     }
 
     const bool cutoff_now = apply_result(move, eval.child, eval.score,
                                          nodes - nodes_before_move);
 
-    // Collect results from SMP if done // any, don't block
-    if (split_point) {
-      LazySmpResult ready{};
-      // no-blocking collection of available results
-      while (split_point->try_pop(ready)) {
-        nodes += ready.nodes;
-        scratch.max_ply = std::max(scratch.max_ply, ready.max_ply);
-        if (ready.aborted) {
-          if (!split_raw ||
-              !split_raw->cancel_flag.load(std::memory_order_relaxed)) {
-            return ready.child;
-          }
-          continue;
-        }
-        apply_result(ready.move, ready.child, ready.score, ready.nodes);
-      }
-    }
-
     if (cutoff_now) {
       break;
-    }
-  }
-
-  // FINAL COLLECTION OF SMP RESULTS, blocking until all are in
-  if (split_point) {
-    LazySmpResult ready{};
-    while (split_point->wait_pop(ready)) {
-      nodes += ready.nodes;
-      scratch.max_ply = std::max(scratch.max_ply, ready.max_ply);
-      if (ready.aborted) {
-        if (!split_raw ||
-            !split_raw->cancel_flag.load(std::memory_order_relaxed)) {
-          return ready.child;
-        }
-        continue;
-      }
-      apply_result(ready.move, ready.child, ready.score, ready.nodes);
     }
   }
 
@@ -1802,9 +1553,6 @@ SearchResult negamax(Board& board, int depth, int alpha, int beta,
       MoveEvaluationResult forced =
           evaluate_move(board, move, move_ctx, scratch, nodes, evaluator);
       if (forced.aborted) {
-        if (split_raw) {
-          split_raw->cancel_flag.store(true, std::memory_order_relaxed);
-        }
         return forced.child;
       }
       apply_result(move, forced.child, forced.score, 0);
@@ -1901,7 +1649,6 @@ SearchResult search_position(Board& board, SideToMove stm,
   } else {
     scratch.abort_requested = &abort_requested;
   }
-  scratch.local_abort = nullptr;
   scratch.thread = tls_lazy_thread;
   if (scratch.thread) {
     scratch.nnue_adapter = scratch.thread->nnue_adapter.get();
@@ -1917,7 +1664,8 @@ SearchResult search_position(Board& board, SideToMove stm,
     scratch.corr = corr_owner.get();
   }
 
-  if (search_stats_enabled()) {
+  const int helper = scratch.thread ? scratch.thread->id : 0;
+  if (!helper && search_stats_enabled()) {
     reset_search_stats();
   }
 
@@ -1949,7 +1697,7 @@ SearchResult search_position(Board& board, SideToMove stm,
     }
   }
 
-  if (params.root_excluded_count == 0 && params.pv_count == 1) {
+  if (!helper && params.root_excluded_count == 0 && params.pv_count == 1) {
     auto tb = syzygy::probe_root_dtz(board);
     if ((!tb.available || !tb.best_move) && syzygy::available()) {
       tb = syzygy::probe_root_wdl(board);
@@ -2008,6 +1756,7 @@ SearchResult search_position(Board& board, SideToMove stm,
   }
   const bool multi_pv = params.pv_count > 1;
   if (!multi_pv && static_excluded_count == 0) {
+    scratch.quiet_scout = experiment_enabled("SKAKS_QUIET_SCOUT");
     scratch.root_lmr = experiment_enabled("SKAKS_ROOT_LMR");
     if (experiment_enabled("SKAKS_ROOT_ORDER")) {
       scratch.root_order = std::make_unique<RootOrdering>();
@@ -2032,7 +1781,37 @@ SearchResult search_position(Board& board, SideToMove stm,
   scratch.max_ply = start_ply;
   // ITERATIVE DEEPENING LOOP
   // depth means remaining depth to search
+  // Delay dispatch until repetition, root tablebases and legal moves have
+  // been resolved. Node-limited searches always use just the coordinator.
+  LazySmpContext* pool = scratch.thread && !helper && !params.limits.use_nodes
+                             ? scratch.thread->context
+                             : nullptr;
+  if (pool && pool->helpers) {
+    auto worker_params = params;
+    worker_params.info_callback = nullptr;
+    worker_params.time_manager = nullptr;
+    worker_params.abort_flag = &pool->stop_helpers;
+    pool->launch([root = board, past = history ? *history : MoveHistory{},
+                  has_history = history != nullptr, worker_params, stm, tt,
+                  repetition_start, &evaluator](LazySmpThread& worker) {
+      if (worker_params.abort_flag->load(std::memory_order_relaxed)) {
+        return;
+      }
+      auto local = root;
+      auto moves = past;
+      worker.nnue_adapter->reset(local);
+      search_position(local, stm, worker_params, evaluator,
+                      has_history ? &moves : nullptr, tt, repetition_start);
+    });
+  }
+  std::uint64_t published = 0;
   for (int current_depth = 1; current_depth <= params.depth; ++current_depth) {
+    // Stagger intermediate depths to diversify TT hints. Every worker
+    // remains eligible to search the requested final depth.
+    if (helper && current_depth >= 2 && current_depth < params.depth &&
+        (current_depth + helper) % (2 + helper % 4) == 0) {
+      continue;
+    }
     if (scratch.time_manager && scratch.time_manager->hard_limit_reached()) {
       stopped_by_abort = true;
       break;
@@ -2272,8 +2051,16 @@ SearchResult search_position(Board& board, SideToMove stm,
       last_completed_score = result.score;
     }
 
+    if (helper) {
+      scratch.thread->context->helper_nodes.fetch_add(nodes - published,
+                                                     std::memory_order_relaxed);
+      published = nodes;
+    }
     if (track_info && params.info_callback) {
       result.nodes = nodes;
+      if (pool && pool->helpers) {
+        result.nodes += pool->helper_nodes.load(std::memory_order_relaxed);
+      }
       result.elapsed_ms = static_cast<std::uint64_t>(
           std::chrono::duration_cast<std::chrono::milliseconds>(
               std::chrono::steady_clock::now() - search_start)
@@ -2319,12 +2106,19 @@ SearchResult search_position(Board& board, SideToMove stm,
   }
   final_result.score = normalize_mate_score(final_result.score, start_ply);
   final_result.nodes = nodes;
+  if (helper) {
+    scratch.thread->context->helper_nodes.fetch_add(nodes - published,
+                                                   std::memory_order_relaxed);
+  } else if (pool && pool->helpers) {
+    pool->finish();
+    final_result.nodes += pool->helper_nodes.load(std::memory_order_relaxed);
+  }
   final_result.selective_depth = scratch.max_ply - start_ply;
   const bool abort_flagged = abort_requested.load(std::memory_order_relaxed);
   const bool has_move = final_result.best_move.moving_pc != OccupancyType::empty;
   final_result.aborted = abort_flagged && !has_move;
 
-  if (search_stats_enabled()) {
+  if (!helper && search_stats_enabled()) {
     const auto& stats = search_stats();
     const auto q_nodes = stats.quiescence_nodes.load(std::memory_order_relaxed);
     const auto q_stand_pat =
@@ -2467,7 +2261,7 @@ struct SearchWorkers::Impl {
       handles.emplace_back(lazy_worker_loop, std::ref(thread));
 #endif
     }
-    context.helper_count = static_cast<int>(handles.size());
+    context.helpers = handles.size();
   }
 
   ~Impl() {
@@ -2515,24 +2309,19 @@ SearchResult SearchWorkers::run(Board& board, SideToMove stm,
   auto& coordinator = impl_->threads.front();
   coordinator.nnue_adapter->reset(board);
   auto& ctx = impl_->context;
-  ctx.tt = tt;
-  ctx.evaluator = &evaluator;
-  ctx.time_manager = params.time_manager;
-  ctx.internal_abort.store(false, std::memory_order_relaxed);
-  ctx.abort_flag = params.abort_flag ? params.abort_flag : &ctx.internal_abort;
-
-  struct SearchScope {
-    LazySmpContext& context;
+  struct Scope {
+    LazySmpContext& ctx;
     LazySmpThread* previous;
-    ~SearchScope() {
-      context.drain();
+    ~Scope() {
+      // A callback may throw before the normal end-of-search join.
+      if (ctx.job) {
+        ctx.finish();
+      }
       tls_lazy_thread = previous;
     }
   } scope{ctx, tls_lazy_thread};
   tls_lazy_thread = &coordinator;
-  SearchParameters parallel_params = params;
-  parallel_params.abort_flag = ctx.abort_flag;
-  return search_position(board, stm, parallel_params, evaluator, history, tt,
+  return search_position(board, stm, params, evaluator, history, tt,
                          repetition_start);
 }
 

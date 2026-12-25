@@ -1,0 +1,46 @@
+--- trial.cpp
++++ trial.cpp
+@@ -94,6 +94,7 @@
+                                    : TTScorePolicy::Tighten;
+   }
+
++  std::uint64_t rewards=0, failed_rewards=0, first_failed=0, reduced=0, high=0;
+   bool piece_keys = experiment_enabled("SKAKS_PIECE_KEYS");
+   bool alpha_rewards = experiment_enabled("SKAKS_ALPHA_REWARDS");
+   bool cutoff_history = experiment_enabled("SKAKS_CUTOFF_HISTORY");
+@@ -453,6 +454,8 @@
+       !in_check_after_move && child_depth >= 2 && move_number > 1 &&
+       !is_killer && !is_counter && ctx.ply_from_root > 0) {
+
++    ++scratch.reduced;
++    if (history_score > 8000) ++scratch.high;
+     static const auto log_factors = [] {
+       std::array<double, 64> values{};
+       for (std::size_t i = 0; i < values.size(); ++i) {
+@@ -1545,6 +1548,13 @@
+       }
+       if (!scratch.cutoff_history &&
+           (!scratch.alpha_rewards || score_value > alpha)) {
++        if (is_quiet_move(current_move)) {
++          ++scratch.rewards;
++          if (score_value <= alpha) {
++            ++scratch.failed_rewards;
++            if (first_result) ++scratch.first_failed;
++          }
++        }
+         update_history(scratch, current_move, depth, true);
+         record_counter(scratch, parent_move, current_move);
+         record_continuation(scratch, parent_move, current_move, depth, true);
+@@ -2397,7 +2407,11 @@
+                                    : 0.0;
+     const auto null_attempts =
+         stats.null_move_attempts.load(std::memory_order_relaxed);
+-    std::cerr << "[search-stats] q_nodes=" << q_nodes
++    std::cerr << "[search-stats] rewards=" << scratch.rewards
++              << " failed_rewards=" << scratch.failed_rewards
++              << " first_failed=" << scratch.first_failed
++              << " eligible=" << scratch.reduced
++              << " high=" << scratch.high << " q_nodes=" << q_nodes
+               << " move_cutoffs=" << stats.move_cutoffs.load(std::memory_order_relaxed)
+               << " first_cutoffs=" << stats.first_cutoffs.load(std::memory_order_relaxed)
+               << " tt_moves_searched=" << stats.tt_moves_searched.load(std::memory_order_relaxed)
