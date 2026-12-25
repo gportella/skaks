@@ -1,0 +1,420 @@
+[Event "Skaks SK-TEST-001"]
+[Site "tuned-nodes"]
+[Date "????.??.??"]
+[Round "1"]
+[White "Sable"]
+[Black "Skaks"]
+[Result "*"]
+[FEN "1Rr3k1/5pp1/p3b2p/P7/4B3/6P1/5P1P/4n1K1 w - - 2 33"]
+[SetUp "1"]
+
+{ White to move. Find the best move. } 33. Rxc8+ { Stockfish 19 and Obsidian agree. At 120,000 nodes Stockfish scores the move +0 cp for the solver. The continuation is illustrative. } ( 33. Rb6 { Stockfish's second choice at 120,000 nodes, scoring -436 cp. Obsidian scores this 375 cp below the solution. } ) ( 33. Rb1 { Played in the game. Obsidian scores this 380 cp below the solution. } ) 33... Bxc8 34. Kf1 Kf8 35. Kxe1 Ke7 36. Kd2 Kd6 *
+
+[Event "Skaks SK-TEST-002"]
+[Site "scout-5-match"]
+[Date "????.??.??"]
+[Round "2"]
+[White "Skaks"]
+[Black "Tuned"]
+[Result "*"]
+[FEN "1k4r1/8/1P1r4/3p4/R6p/5P2/1PPKB1p1/6R1 b - - 1 34"]
+[SetUp "1"]
+
+{ Black to move. Find the best move. } 34... Rh6 { Stockfish 19 and Obsidian agree. At 120,000 nodes Stockfish scores the move -49 cp for the solver. The continuation is illustrative. } ( 34... h3 { Played in the game. Stockfish's second choice at 120,000 nodes, scoring -416 cp. Obsidian scores this 308 cp below the solution. } ) 35. f4 Rg3 36. Bf3 Rxf3 37. Rxg2 h3 38. Rh2 *
+
+[Event "Skaks SK-TEST-003"]
+[Site "release-nodes"]
+[Date "????.??.??"]
+[Round "3"]
+[White "Skaks"]
+[Black "Sable"]
+[Result "*"]
+[FEN "1rbq1rk1/p2n2bp/3Q2p1/2P1p3/6p1/1NP1P3/PP1N1PPP/R3K2R b KQ - 4 17"]
+[SetUp "1"]
+
+{ Black to move. Find the best move. } 17... Qf6 { Stockfish 19 and Obsidian agree. At 120,000 nodes Stockfish scores the move +227 cp for the solver. The continuation is illustrative. } ( 17... Kh8 { Stockfish's second choice at 120,000 nodes, scoring +105 cp. Obsidian scores this 62 cp below the solution. } ) ( 17... Rf6 { Played in the game. Obsidian scores this 230 cp below the solution. } ) 18. Ne4 Qxd6 19. Nxd6 e4 20. O-O Ne5 21. Nd4 *
+
+[Event "Skaks SK-TEST-004"]
+[Site "scout-2-match"]
+[Date "????.??.??"]
+[Round "4"]
+[White "Tuned"]
+[Black "Skaks"]
+[Result "*"]
+[FEN "1rkb4/5p2/p1qpb3/3Np3/n3P3/3RBN2/1PP2P2/2K4Q w - - 17 31"]
+[SetUp "1"]
+
+{ White to move. Find the best move. } 31. b3 { Stockfish 19 and Obsidian agree. At 120,000 nodes Stockfish scores the move +297 cp for the solver. The continuation is illustrative. } ( 31. Qh8 { Played in the game. Stockfish's second choice at 120,000 nodes, scoring +41 cp. Obsidian scores this 183 cp below the solution. } ) 31... Bxd5 32. exd5 Qb5 33. Nd2 Nb6 34. Ne4 Qa5 *
+
+[Event "Skaks SK-TEST-005"]
+[Site "scout-3-match"]
+[Date "????.??.??"]
+[Round "5"]
+[White "Skaks"]
+[Black "Tuned"]
+[Result "*"]
+[FEN "2R5/pp3ppk/7p/2b5/2r5/P5P1/1B3P1P/5K2 b - - 6 33"]
+[SetUp "1"]
+
+{ Black to move. Find the best move. } 33... b6 { Stockfish 19 and Obsidian agree. At 120,000 nodes Stockfish scores the move +322 cp for the solver. The continuation is illustrative. } ( 33... b5 { Stockfish's second choice at 120,000 nodes, scoring +177 cp. Obsidian scores this 89 cp below the solution. } ) ( 33... Rc2 { Played in the game. Obsidian scores this 211 cp below the solution. } ) 34. Rc7 Kg6 35. h4 h5 36. Rxa7 Rc2 37. Be5 *
+
+[Event "Skaks SK-TEST-006"]
+[Site "tuned-nodes"]
+[Date "????.??.??"]
+[Round "6"]
+[White "Skaks"]
+[Black "Sable"]
+[Result "*"]
+[FEN "2b1r2k/6bp/2p4q/R2p4/1P1N1p1B/2P1pP1P/1P2Q1P1/6K1 w - - 8 35"]
+[SetUp "1"]
+
+{ White to move. Find the best move. } 35. Qe1 { Stockfish 19 and Obsidian agree. At 120,000 nodes Stockfish scores the move -51 cp for the solver. The continuation is illustrative. } ( 35. Be1 { Played in the game. Stockfish's second choice at 120,000 nodes, scoring -419 cp. Obsidian scores this 192 cp below the solution. } ) 35... Bxd4 36. cxd4 Bxh3 37. gxh3 Rg8+ 38. Kh2 Qg6 *
+
+[Event "Skaks SK-TEST-007"]
+[Site "obsidian-games"]
+[Date "????.??.??"]
+[Round "7"]
+[White "Obsidian"]
+[Black "Skaks"]
+[Result "*"]
+[FEN "2b3k1/5p2/3B2p1/1B2n2p/1P6/5P2/6P1/6K1 b - - 1 41"]
+[SetUp "1"]
+
+{ Black to move. Find the best move. } 41... Nd7 { Stockfish 19 and Obsidian agree. At 120,000 nodes Stockfish scores the move -109 cp for the solver. The continuation is illustrative. } ( 41... Bd7 { Stockfish's second choice at 120,000 nodes, scoring -241 cp. Obsidian scores this 50 cp below the solution. } ) ( 41... f6 { Played in the game. Obsidian scores this 272 cp below the solution. } ) 42. Kf2 f6 43. Ke3 Kf7 44. Bc4+ Ke8 45. Kd4 *
+
+[Event "Skaks SK-TEST-008"]
+[Site "tuned-confirm"]
+[Date "????.??.??"]
+[Round "8"]
+[White "coordinator"]
+[Black "Skaks"]
+[Result "*"]
+[FEN "2bR1r1k/2q1n2p/5p2/p3pP2/PpB5/1Pp1QPN1/2P3KP/R7 b - - 0 32"]
+[SetUp "1"]
+
+{ Black to move. Find the best move. } 32... Qxd8 { Stockfish 19 and Obsidian agree. At 120,000 nodes Stockfish scores the move +136 cp for the solver. The continuation is illustrative. } ( 32... Rxd8 { Played in the game. Stockfish's second choice at 120,000 nodes, scoring +31 cp. Obsidian scores this 130 cp below the solution. } ) 33. Qe4 Qd4 34. Kh1 Rd8 35. Rg1 Nd5 36. Nh5 *
+
+[Event "Skaks SK-TEST-009"]
+[Site "scout-3-match"]
+[Date "????.??.??"]
+[Round "9"]
+[White "Tuned"]
+[Black "Skaks"]
+[Result "*"]
+[FEN "2r2rk1/2q2pp1/p1P1pn2/1p6/5p2/3B1Q2/PPP2P1P/2KR2R1 w - - 0 22"]
+[SetUp "1"]
+
+{ White to move. Find the best move. } 22. Qg2 { Stockfish 19 and Obsidian agree. At 120,000 nodes Stockfish scores the move +255 cp for the solver. The continuation is illustrative. } ( 22. h4 { Stockfish's second choice at 120,000 nodes, scoring +89 cp. Obsidian scores this 133 cp below the solution. } ) ( 22. Rxg7+ { Played in the game. Obsidian scores this 442 cp below the solution. } ) 22... Ne8 23. Be4 Qe5 24. h4 Nc7 25. h5 Qf6 *
+
+[Event "Skaks SK-TEST-010"]
+[Site "tuned-nodes"]
+[Date "????.??.??"]
+[Round "10"]
+[White "Skaks"]
+[Black "Sable"]
+[Result "*"]
+[FEN "2r3k1/p7/2p3pQ/2P5/P3b1P1/5p1P/8/6K1 w - - 2 35"]
+[SetUp "1"]
+
+{ White to move. Find the best move. } 35. Qf4 { Stockfish 19 and Obsidian agree. At 120,000 nodes Stockfish scores the move +277 cp for the solver. The continuation is illustrative. } ( 35. Qg5 { Stockfish's second choice at 120,000 nodes, scoring +181 cp. Obsidian scores this 67 cp below the solution. } ) ( 35. Qe3 { Played in the game. Obsidian scores this 60 cp below the solution. } ) 35... Re8 36. Qf6 Bd5 37. Qxg6+ Kf8 38. Qf5+ Kg7 *
+
+[Event "Skaks SK-TEST-011"]
+[Site "scout-3-match"]
+[Date "????.??.??"]
+[Round "11"]
+[White "Skaks"]
+[Black "Tuned"]
+[Result "*"]
+[FEN "2rqrbk1/pp3pp1/7p/3N4/1PP5/2Q3P1/P3bP1P/R1B1R1K1 w - - 5 22"]
+[SetUp "1"]
+
+{ White to move. Find the best move. } 22. Ne3 { Stockfish 19 and Obsidian agree. At 120,000 nodes Stockfish scores the move -27 cp for the solver. The continuation is illustrative. } ( 22. Be3 { Stockfish's second choice at 120,000 nodes, scoring -140 cp. Obsidian scores this 115 cp below the solution. } ) ( 22. Bb2 { Played in the game. Obsidian scores this 133 cp below the solution. } ) 22... Bf3 23. Bb2 Qd7 24. Ng2 Rxe1+ 25. Rxe1 Bc6 *
+
+[Event "Skaks SK-TEST-012"]
+[Site "scout-5-match"]
+[Date "????.??.??"]
+[Round "12"]
+[White "Skaks"]
+[Black "Tuned"]
+[Result "*"]
+[FEN "4bk2/6p1/3PQ2p/8/2P1pP2/1p4P1/4q3/R5K1 b - - 4 72"]
+[SetUp "1"]
+
+{ Black to move. Find the best move. } 72... Qe3+ { Stockfish 19 and Obsidian agree. At 120,000 nodes Stockfish scores the move +0 cp for the solver. The continuation is illustrative. } ( 72... b2 { Stockfish's second choice at 120,000 nodes, scoring -99 cp. Obsidian scores this 163 cp below the solution. } ) ( 72... Qd3 { Played in the game. Obsidian scores this 368 cp below the solution. } ) 73. Kh1 Qf3+ 74. Kh2 Qe2+ 75. Kg1 *
+
+[Event "Skaks SK-TEST-013"]
+[Site "scout-2-match"]
+[Date "????.??.??"]
+[Round "13"]
+[White "Tuned"]
+[Black "Skaks"]
+[Result "*"]
+[FEN "4r1k1/3b1p1p/2Np2p1/1p1P1q2/3Q3P/2P5/1P4P1/R5K1 w - - 1 32"]
+[SetUp "1"]
+
+{ White to move. Find the best move. } 32. Rf1 { Stockfish 19 and Obsidian agree. At 120,000 nodes Stockfish scores the move +82 cp for the solver. The continuation is illustrative. } ( 32. c4 { Stockfish's second choice at 120,000 nodes, scoring -1 cp. Obsidian scores this 69 cp below the solution. } ) ( 32. Ra7 { Played in the game. Obsidian scores this 262 cp below the solution. } ) 32... Qe4 33. Qf6 Bxc6 34. Qxf7+ Kh8 35. Qf6+ Kg8 *
+
+[Event "Skaks SK-TEST-014"]
+[Site "scout-history64-match"]
+[Date "????.??.??"]
+[Round "14"]
+[White "Tuned"]
+[Black "Skaks"]
+[Result "*"]
+[FEN "4r1k1/Q1p4p/2q2p2/3p4/P2P1BP1/2P2P1p/Prb1R2P/2K1R3 b - - 6 30"]
+[SetUp "1"]
+
+{ Black to move. Find the best move. } 30... Rb1+ { Stockfish 19 and Obsidian agree. At 120,000 nodes Stockfish scores the move -107 cp for the solver. The continuation is illustrative. } ( 30... Rxe2 { Played in the game. Stockfish's second choice at 120,000 nodes, scoring -207 cp. Obsidian scores this 115 cp below the solution. } ) 31. Kd2 Rxe2+ 32. Rxe2 Bxa4 33. Qxc7 Qxc7 34. Bxc7 *
+
+[Event "Skaks SK-TEST-015"]
+[Site "scout-history64-match"]
+[Date "????.??.??"]
+[Round "15"]
+[White "Skaks"]
+[Black "Tuned"]
+[Result "*"]
+[FEN "4rr1k/pb3npp/2q2p2/2p2P1Q/5N2/2N1R3/PP4RP/6K1 w - - 1 28"]
+[SetUp "1"]
+
+{ White to move. Find the best move. } 28. Ncd5 { Stockfish 19 and Obsidian agree. At 120,000 nodes Stockfish scores the move +229 cp for the solver. The continuation is illustrative. } ( 28. Rxe8 { Played in the game. Stockfish's second choice at 120,000 nodes, scoring -171 cp. Obsidian scores this 340 cp below the solution. } ) 28... Rxe3 29. Ng6+ Kg8 30. Nde7+ Rxe7 31. Nxe7+ Kh8 *
+
+[Event "Skaks SK-TEST-016"]
+[Site "tuned-confirm"]
+[Date "????.??.??"]
+[Round "16"]
+[White "Skaks"]
+[Black "coordinator"]
+[Result "*"]
+[FEN "5r2/2pk4/Q1pp4/4b2p/N1P1qP2/PR6/KP5P/8 b - - 0 39"]
+[SetUp "1"]
+
+{ Black to move. Find the best move. } 39... Rxf4 { Stockfish 19 and Obsidian agree. At 120,000 nodes Stockfish scores the move +259 cp for the solver. The continuation is illustrative. } ( 39... Bxf4 { Stockfish's second choice at 120,000 nodes, scoring +31 cp. Obsidian scores this 157 cp below the solution. } ) ( 39... Qxf4 { Played in the game. Obsidian scores this 148 cp below the solution. } ) 40. Qb7 Rf1 41. Nb6+ Ke6 42. Qc8+ Kf7 43. Qxc7+ *
+
+[Event "Skaks SK-TEST-017"]
+[Site "scout-5-match"]
+[Date "????.??.??"]
+[Round "17"]
+[White "Tuned"]
+[Black "Skaks"]
+[Result "*"]
+[FEN "6K1/4k3/1R4P1/4P3/8/1p6/8/7r b - - 2 63"]
+[SetUp "1"]
+
+{ Black to move. Find the best move. } 63... Rh3 { Stockfish 19 and Obsidian agree. At 120,000 nodes Stockfish scores the move -51 cp for the solver. The continuation is illustrative. } ( 63... Rh6 { Played in the game. Stockfish's second choice at 120,000 nodes, scoring -326 cp. Obsidian scores this 375 cp below the solution. } ) 64. g7 Rc3 65. Rb7+ Ke6 66. Rb8 Rf3 67. Kh7 *
+
+[Event "Skaks SK-TEST-018"]
+[Site "stable-games"]
+[Date "????.??.??"]
+[Round "18"]
+[White "Skaks"]
+[Black "Sable"]
+[Result "*"]
+[FEN "6r1/kp3p2/4pp2/p1n4B/P2RP3/1P4P1/1KP4P/8 b - - 0 45"]
+[SetUp "1"]
+
+{ Black to move. Find the best move. } 45... Rh8 { Stockfish 19 and Obsidian agree. At 120,000 nodes Stockfish scores the move -27 cp for the solver. The continuation is illustrative. } ( 45... Rg7 { Played in the game. Stockfish's second choice at 120,000 nodes, scoring -191 cp. Obsidian scores this 122 cp below the solution. } ) 46. g4 Kb8 47. Ka3 Kc7 48. c3 b6 49. b4 *
+
+[Event "Skaks SK-TEST-019"]
+[Site "tuned-nodes"]
+[Date "????.??.??"]
+[Round "19"]
+[White "Sable"]
+[Black "Skaks"]
+[Result "*"]
+[FEN "7r/n2n1k2/1q2pP2/1r1p4/p6B/P3R1Q1/1P4PP/5RK1 b - - 2 31"]
+[SetUp "1"]
+
+{ Black to move. Find the best move. } 31... Rh7 { Stockfish 19 and Obsidian agree. At 120,000 nodes Stockfish scores the move +135 cp for the solver. The continuation is illustrative. } ( 31... Rg8 { Played in the game. Stockfish's second choice at 120,000 nodes, scoring +5 cp. Obsidian scores this 103 cp below the solution. } ) 32. Kh1 Rb3 33. Rxb3 axb3 34. Rc1 Nc6 35. Qd6 *
+
+[Event "Skaks SK-TEST-020"]
+[Site "release-nodes"]
+[Date "????.??.??"]
+[Round "20"]
+[White "Skaks"]
+[Black "Sable"]
+[Result "*"]
+[FEN "8/1p2kp1r/4p1p1/Pp1pP2r/1PpP1K1P/2P1nN1R/7R/8 b - - 35 44"]
+[SetUp "1"]
+
+{ Black to move. Find the best move. } 44... Nf5 { Stockfish 19 and Obsidian agree. At 120,000 nodes Stockfish scores the move +106 cp for the solver. The continuation is illustrative. } ( 44... Nf1 { Played in the game. Stockfish's second choice at 120,000 nodes, scoring -4 cp. Obsidian scores this 113 cp below the solution. } ) 45. Kg4 Rh8 46. Rh1 Rf8 47. R3h2 Nh6+ 48. Kg3 *
+
+[Event "Skaks SK-TEST-021"]
+[Site "tuned-confirm"]
+[Date "????.??.??"]
+[Round "21"]
+[White "Skaks"]
+[Black "coordinator"]
+[Result "*"]
+[FEN "8/1p6/p1b5/5N2/1P1p1R2/2k1p1K1/8/8 b - - 5 56"]
+[SetUp "1"]
+
+{ Black to move. Find the best move. } 56... e2 { Stockfish 19 and Obsidian agree. At 120,000 nodes Stockfish scores the move +0 cp for the solver. The continuation is illustrative. } ( 56... d3 { Played in the game. Stockfish's second choice at 120,000 nodes, scoring -192 cp. Obsidian scores this 228 cp below the solution. } ) 57. Kf2 d3 58. Nd6 Kc2 59. Nc4 d2 60. Nxd2 *
+
+[Event "Skaks SK-TEST-022"]
+[Site "scout-5-match"]
+[Date "????.??.??"]
+[Round "22"]
+[White "Tuned"]
+[Black "Skaks"]
+[Result "*"]
+[FEN "8/1rB5/5p2/6p1/P7/3N3k/5K2/8 w - - 0 42"]
+[SetUp "1"]
+
+{ White to move. Find the best move. } 42. Ba5 { Stockfish 19 and Obsidian agree. At 120,000 nodes Stockfish scores the move -39 cp for the solver. The continuation is illustrative. } ( 42. Bd8 { Played in the game. Stockfish's second choice at 120,000 nodes, scoring -454 cp. Obsidian scores this 385 cp below the solution. } ) 42... f5 43. Bd2 Rb3 44. Ke2 Kh4 45. Bb4 f4 *
+
+[Event "Skaks SK-TEST-023"]
+[Site "tuned-confirm"]
+[Date "????.??.??"]
+[Round "23"]
+[White "Skaks"]
+[Black "coordinator"]
+[Result "*"]
+[FEN "8/2b2p1k/r4n1p/P7/3P4/1R2P1N1/3B2K1/8 b - - 0 40"]
+[SetUp "1"]
+
+{ Black to move. Find the best move. } 40... Bxg3 { Stockfish 19 and Obsidian agree. At 120,000 nodes Stockfish scores the move +124 cp for the solver. The continuation is illustrative. } ( 40... Ra7 { Stockfish's second choice at 120,000 nodes, scoring -34 cp. Obsidian scores this 222 cp below the solution. } ) ( 40... h5 { Played in the game. Obsidian scores this 321 cp below the solution. } ) 41. Kf3 Bc7 42. Rc3 Bd8 43. Rc5 Kg7 44. e4 *
+
+[Event "Skaks SK-TEST-024"]
+[Site "tuned-confirm"]
+[Date "????.??.??"]
+[Round "24"]
+[White "coordinator"]
+[Black "Skaks"]
+[Result "*"]
+[FEN "8/3r3k/1pn3p1/p3R1p1/P2p1pP1/1P5P/1B3P2/6K1 w - - 0 47"]
+[SetUp "1"]
+
+{ White to move. Find the best move. } 47. Re8 { Stockfish 19 and Obsidian agree. At 120,000 nodes Stockfish scores the move -55 cp for the solver. The continuation is illustrative. } ( 47. Re1 { Stockfish's second choice at 120,000 nodes, scoring -149 cp. Obsidian scores this 116 cp below the solution. } ) ( 47. Re6 { Played in the game. Obsidian scores this 165 cp below the solution. } ) 47... Rd6 48. Kf1 Kg7 49. Ba3 Rd7 50. Re6 d3 *
+
+[Event "Skaks SK-TEST-025"]
+[Site "tuned-confirm"]
+[Date "????.??.??"]
+[Round "25"]
+[White "coordinator"]
+[Black "Skaks"]
+[Result "*"]
+[FEN "8/6k1/1p6/p5pp/2P1P3/5K1B/PP6/6b1 w - - 0 49"]
+[SetUp "1"]
+
+{ White to move. Find the best move. } 49. Bd7 { Stockfish 19 and Obsidian agree. At 120,000 nodes Stockfish scores the move -40 cp for the solver. The continuation is illustrative. } ( 49. Bc8 { Stockfish's second choice at 120,000 nodes, scoring -159 cp. Obsidian scores this 106 cp below the solution. } ) ( 49. Bf5 { Played in the game. Obsidian scores this 185 cp below the solution. } ) 49... Bd4 50. e5 Bxe5 51. Ke4 Kf6 52. Be8 h4 *
+
+[Event "Skaks SK-TEST-026"]
+[Site "obsidian-games"]
+[Date "????.??.??"]
+[Round "26"]
+[White "Skaks"]
+[Black "Obsidian"]
+[Result "*"]
+[FEN "8/8/3k4/4pbN1/5p2/5P2/4K3/8 w - - 6 75"]
+[SetUp "1"]
+
+{ White to move. Find the best move. } 75. Nf7+ { Stockfish 19 and Obsidian agree. At 120,000 nodes Stockfish scores the move -43 cp for the solver. The continuation is illustrative. } ( 75. Kf2 { Stockfish's second choice at 120,000 nodes, scoring -536 cp. Obsidian scores this 749 cp below the solution. } ) ( 75. Kf1 { Played in the game. Obsidian scores this 736 cp below the solution. } ) 75... Ke6 76. Nd8+ Kd5 77. Nf7 Bb1 78. Nd8 Bg6 *
+
+[Event "Skaks SK-TEST-027"]
+[Site "release-nodes"]
+[Date "????.??.??"]
+[Round "27"]
+[White "Skaks"]
+[Black "Sable"]
+[Result "*"]
+[FEN "8/p4p1k/6pp/1P6/2P2PP1/1n2P2P/8/5K2 w - - 1 48"]
+[SetUp "1"]
+
+{ White to move. Find the best move. } 48. Ke2 { Stockfish 19 and Obsidian agree. At 120,000 nodes Stockfish scores the move -100 cp for the solver. The continuation is illustrative. } ( 48. Ke1 { Played in the game. Stockfish's second choice at 120,000 nodes, scoring -233 cp. Obsidian scores this 175 cp below the solution. } ) 48... Nc5 49. e4 a5 50. bxa6 Nxa6 51. Ke3 Kg7 *
+
+[Event "Skaks SK-TEST-028"]
+[Site "source-games"]
+[Date "????.??.??"]
+[Round "28"]
+[White "Skaks"]
+[Black "Sable"]
+[Result "*"]
+[FEN "b2q2k1/5p2/p4Pp1/2p1p1Np/Q3p3/7P/P4PP1/6K1 w - - 3 33"]
+[SetUp "1"]
+
+{ White to move. Find the best move. } 33. Qxa6 { Stockfish 19 and Obsidian agree. At 120,000 nodes Stockfish scores the move +1 cp for the solver. The continuation is illustrative. } ( 33. h4 { Played in the game. Stockfish's second choice at 120,000 nodes, scoring -120 cp. Obsidian scores this 140 cp below the solution. } ) 33... Bd5 34. h4 c4 35. Qb5 e3 36. fxe3 c3 *
+
+[Event "Skaks SK-TEST-029"]
+[Site "tuned-confirm"]
+[Date "????.??.??"]
+[Round "29"]
+[White "Skaks"]
+[Black "coordinator"]
+[Result "*"]
+[FEN "q7/5Ppk/1K1Q3p/3p2n1/1P6/2P3P1/1P3R1P/3r4 b - - 4 56"]
+[SetUp "1"]
+
+{ Black to move. Find the best move. } 56... Ra1 { Stockfish 19 and Obsidian agree. At 120,000 nodes Stockfish scores the move +0 cp for the solver. The continuation is illustrative. } ( 56... Nxf7 { Stockfish's second choice at 120,000 nodes, scoring -452 cp. Obsidian scores this 396 cp below the solution. } ) ( 56... Ne4 { Played in the game. Obsidian scores this 568 cp below the solution. } ) 57. f8=Q Qa6+ 58. Kc7 Qa7+ 59. Kc6 Qa6+ *
+
+[Event "Skaks SK-TEST-030"]
+[Site "tuned-confirm"]
+[Date "????.??.??"]
+[Round "30"]
+[White "coordinator"]
+[Black "Skaks"]
+[Result "*"]
+[FEN "r2qk2r/ppp1bppp/1n6/8/4Q3/1nN4P/PP3PP1/R1B2RK1 w kq - 0 14"]
+[SetUp "1"]
+
+{ White to move. Find the best move. } 14. axb3 { Stockfish 19 and Obsidian agree. At 120,000 nodes Stockfish scores the move +56 cp for the solver. The continuation is illustrative. } ( 14. Rd1 { Played in the game. Stockfish's second choice at 120,000 nodes, scoring -162 cp. Obsidian scores this 242 cp below the solution. } ) 14... O-O 15. Qxb7 Bd6 16. Rxa7 Rxa7 17. Qxa7 Qe8 *
+
+[Event "Skaks SK-TEST-031"]
+[Site "obsidian-games"]
+[Date "????.??.??"]
+[Round "31"]
+[White "Skaks"]
+[Black "Obsidian"]
+[Result "*"]
+[FEN "r3k2r/1q2bpp1/2n1p2p/3pP3/N2P3P/Pb2B3/5PPN/2RQR1K1 w kq - 1 24"]
+[SetUp "1"]
+
+{ White to move. Find the best move. } 24. Qg4 { Stockfish 19 and Obsidian agree. At 120,000 nodes Stockfish scores the move -61 cp for the solver. The continuation is illustrative. } ( 24. Nc5 { Played in the game. Stockfish's second choice at 120,000 nodes, scoring -265 cp. Obsidian scores this 352 cp below the solution. } ) 24... Bxa4 25. Qxg7 Kd7 26. Qxf7 Raf8 27. Qh5 Rf5 *
+
+[Event "Skaks SK-TEST-032"]
+[Site "scout-2-match"]
+[Date "????.??.??"]
+[Round "32"]
+[White "Tuned"]
+[Black "Skaks"]
+[Result "*"]
+[FEN "r3kb1r/ppp4p/5p2/3p1q2/1P1P1Bbp/NQ5P/PP3PP1/R3K2R b KQkq - 0 16"]
+[SetUp "1"]
+
+{ Black to move. Find the best move. } 16... Qe4+ { Stockfish 19 and Obsidian agree. At 120,000 nodes Stockfish scores the move +209 cp for the solver. The continuation is illustrative. } ( 16... Bh5 { Stockfish's second choice at 120,000 nodes, scoring +132 cp. Obsidian scores this 142 cp below the solution. } ) ( 16... O-O-O { Played in the game. Obsidian scores this 99 cp below the solution. } ) 17. Qe3 Bxb4+ 18. Kf1 Qxe3 19. fxe3 Bf5 20. Nb1 *
+
+[Event "Skaks SK-TEST-033"]
+[Site "source-games"]
+[Date "????.??.??"]
+[Round "33"]
+[White "Skaks"]
+[Black "Sable"]
+[Result "*"]
+[FEN "r3nrk1/1p2ppbp/p1npb1p1/3N4/P1P1P3/4BPP1/1qN3BP/R2Q1RK1 w - - 2 16"]
+[SetUp "1"]
+
+{ White to move. Find the best move. } 16. Rb1 { Stockfish 19 and Obsidian agree. At 120,000 nodes Stockfish scores the move +219 cp for the solver. The continuation is illustrative. } ( 16. Nb6 { Stockfish's second choice at 120,000 nodes, scoring +83 cp. Obsidian scores this 123 cp below the solution. } ) ( 16. Rf2 { Played in the game. Obsidian scores this 124 cp below the solution. } ) 16... Qa2 17. Nb6 Rc8 18. Rf2 Rc7 19. Qe1 Na5 *
+
+[Event "Skaks SK-TEST-034"]
+[Site "scout-history64-match"]
+[Date "????.??.??"]
+[Round "34"]
+[White "Tuned"]
+[Black "Skaks"]
+[Result "*"]
+[FEN "r4bk1/3n1pp1/1Pp1q1bp/PQ6/4p1P1/3pP2P/1B1N1PB1/5RK1 w - - 0 34"]
+[SetUp "1"]
+
+{ White to move. Find the best move. } 34. b7 { Stockfish 19 and Obsidian agree. At 120,000 nodes Stockfish scores the move -15 cp for the solver. The continuation is illustrative. } ( 34. Qc4 { Stockfish's second choice at 120,000 nodes, scoring -149 cp. Obsidian scores this 55 cp below the solution. } ) ( 34. Qb3 { Played in the game. Obsidian scores this 80 cp below the solution. } ) 34... Rb8 35. Qc4 Qxc4 36. Nxc4 Rxb7 37. Bc3 Nc5 *
+
+[Event "Skaks SK-TEST-035"]
+[Site "tuned-confirm"]
+[Date "????.??.??"]
+[Round "35"]
+[White "Skaks"]
+[Black "coordinator"]
+[Result "*"]
+[FEN "r5k1/6p1/r1p2q1p/3p4/1P3n2/2N2PP1/1PPR1Q1P/2K1R3 b - - 2 28"]
+[SetUp "1"]
+
+{ Black to move. Find the best move. } 28... Qxc3 { Stockfish 19 and Obsidian agree. At 120,000 nodes Stockfish scores the move -13 cp for the solver. The continuation is illustrative. } ( 28... Nh3 { Stockfish's second choice at 120,000 nodes, scoring -93 cp. Obsidian scores this 63 cp below the solution. } ) ( 28... Ra1+ { Played in the game. Obsidian scores this 140 cp below the solution. } ) 29. Re8+ Rxe8 30. bxc3 Ra1+ 31. Kb2 Rea8 32. c4 *
+

@@ -609,10 +609,7 @@ inline bool rule50_draw_reached(const Board& board) {
 
 void append_uci_score(std::ostream& out, SideToMove stm, int root_ply,
                       const SearchResult& result) {
-  // Root tablebase results already use the side-to-move perspective.
-  const int score = (result.from_syzygy || stm == SideToMove::White)
-                        ? result.score
-                        : -result.score;
+  const int score = stm == SideToMove::White ? result.score : -result.score;
   if (is_mate_score(score)) {
     const int root_score = encode_mate_score(score, root_ply);
     const int moves = mate_moves_from_score(root_score);
@@ -629,13 +626,12 @@ void emit_search_info_line(Board& board, const SearchResult& result,
   const std::uint64_t nps = (nodes * 1000ULL) / elapsed_ms;
 
   const int reported_depth = std::max(result.searched_depth, 0);
-  const int reported_seldepth = std::max(result.selective_depth, reported_depth);
   int printed_depth = std::max(reported_depth, 1);
-  int printed_sel_depth = std::max(reported_seldepth, printed_depth);
+  // Forced lines can end well before the nominal iteration depth.
+  const int printed_sel_depth = result.selective_depth;
   const int depth_cap = g_info_depth_cap.load(std::memory_order_relaxed);
   if (depth_cap > 0) {
     printed_depth = std::min(printed_depth, depth_cap);
-    printed_sel_depth = std::min(printed_sel_depth, depth_cap);
   }
 
   std::ostringstream info_line;
@@ -741,11 +737,9 @@ void emit_search_result(Board& board, const SearchResult& result,
   const std::uint64_t nps = (nodes * 1000ULL) / elapsed_ms;
 
   const int reported_depth = std::max(result.searched_depth, 0);
-  const int reported_seldepth = std::max(result.selective_depth, reported_depth);
   const int printed_depth =
       has_move ? std::max(reported_depth, 1) : reported_depth;
-  const int printed_sel_depth =
-      has_move ? std::max(reported_seldepth, printed_depth) : reported_seldepth;
+  const int printed_sel_depth = result.selective_depth;
 
   std::string bestmove = has_move ? move_to_uci(chosen_move) : "0000";
   std::string ponder_move;

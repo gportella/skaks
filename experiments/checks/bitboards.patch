@@ -1,0 +1,84 @@
+--- search_detail.hpp
++++ search_detail.hpp
+@@ -60,22 +60,67 @@
+   return !(bishops & color) || !(bishops & ~color);
+ }
+ 
+-// The caller has already generated legal moves. A direct check lands on a
+-// king attack ray or knight square. Only a vacated ray can uncover a slider.
+-inline bool gives_check(Board& board, const Move& move) {
++// Legal moves only. Test direct and discovered checks using the occupancy
++// after the move. A capture replaces the victim on the destination square.
++inline bool gives_check(const Board& board, const Move& move) {
++  const bool white = board.side_to_move == SideToMove::White;
+   const auto enemy = flip_side(board.side_to_move);
+-  const auto king = static_cast<std::size_t>(board.king_positions[to_index(enemy)]);
+-  const auto rays = queen_rays(king);
+-  const bool special = flag_is_ep(move.flags) || flag_is_castle(move.flags) ||
+-                       flag_is_long_castle(move.flags);
+-  if (!special && !(bb_of(move.from) & rays) &&
+-      !(bb_of(move.to) & (rays | KNIGHT_ATTACKS[king]))) {
+-    return false;
++  const auto king = static_cast<uint8_t>(board.king_positions[to_index(enemy)]);
++  const auto from = bb_of(move.from);
++  const auto to = bb_of(move.to);
++  const auto piece = move.promo_pc == OccupancyType::empty ? move.moving_pc
++                                                           : move.promo_pc;
++  using enum OccupancyType;
++  if ((piece == wN || piece == bN) && (KNIGHT_ATTACKS[king] & to)) {
++    return true;
+   }
+-  const auto undo = make_move(board, move);
+-  const bool check = is_check(board, enemy);
+-  undo_move(board, undo);
+-  return check;
++  if (piece == wP || piece == bP) {
++    const auto attacks = white ? ((to & NOT_FILE_A) << 7) | ((to & NOT_FILE_H) << 9)
++                               : ((to & NOT_FILE_A) >> 9) | ((to & NOT_FILE_H) >> 7);
++    if (attacks & bb_of(king)) {
++      return true;
++    }
++  }
++
++  auto vacated = from;
++  auto occupied = (board.occupancy[to_index(PieceColor::Both)] & ~from) | to;
++  Bitboard rook_to = 0;
++  if (flag_is_ep(move.flags)) {
++    vacated |= bb_of(move.to + (white ? -8 : 8));
++    occupied &= ~vacated;
++  } else if (flag_is_castle(move.flags) || flag_is_long_castle(move.flags)) {
++    const bool left = move.to < move.from;
++    vacated |= bb_of(move.from + (left ? -4 : 3));
++    rook_to = bb_of(move.from + (left ? -1 : 1));
++    occupied = (occupied & ~vacated) | rook_to;
++  }
++
++  const auto pieces = [&](Piece p) {
++    return board.pieces_bb[static_cast<std::size_t>(p)] & ~vacated;
++  };
++  auto queens = pieces(white ? Piece::wQ : Piece::bQ);
++  if (piece == wQ || piece == bQ) {
++    queens |= to;
++  }
++  const auto& r = ROOK_RAYS[king];
++  if ((vacated | to | rook_to) & (r.north | r.south | r.east | r.west)) {
++    auto rooks = pieces(white ? Piece::wR : Piece::bR) | rook_to;
++    if (piece == wR || piece == bR) {
++      rooks |= to;
++    }
++    if ((queens | rooks) & rook_attacks_from(king, occupied)) {
++      return true;
++    }
++  }
++  const auto& b = BISHOP_RAYS[king];
++  if ((vacated | to) & (b.northeast | b.northwest | b.southeast | b.southwest)) {
++    auto bishops = pieces(white ? Piece::wB : Piece::bB);
++    if (piece == wB || piece == bB) {
++      bishops |= to;
++    }
++    return ((queens | bishops) & bishop_attacks_from(king, occupied)) != 0;
++  }
++  return false;
+ }
+ 
+ // Called only for legal captures that would otherwise fail the SEE threshold.

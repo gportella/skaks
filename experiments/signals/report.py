@@ -1,0 +1,60 @@
+"""Cross-check finished Fastchess results against paired opening records."""
+
+from collections import Counter, defaultdict
+from pathlib import Path
+import re
+
+work = Path(__file__).resolve().parents[2] / "build/signals"
+
+
+def check(path):
+    log = (path / "match.log").read_text()
+    if "Finished match" not in log:
+        print(path.name, "running")
+        return
+    pairs = defaultdict(dict)
+    endings = Counter()
+    scores = Counter()
+    for chunk in (path / "games.pgn").read_text().split('[Event "')[1:]:
+        tags = dict(re.findall(r'^\[(\w+) "([^"]*)"\]$', chunk, re.M))
+        moves = chunk.split("\n\n", 1)[1].split("{book}")
+        assert len(moves) == 17
+        key = tags["Round"]
+        white = tags["White"]
+        assert white not in pairs[key]
+        opening = " ".join(" ".join(moves[:-1]).split())
+        points = {"1-0": 1, "1/2-1/2": 0.5, "0-1": 0}[tags["Result"]]
+        pairs[key][white] = (
+            opening,
+            points if white == "Skaks" else 1 - points,
+            tags["Termination"],
+        )
+    # Fastchess may leave an unpaired game in the file when SPRT stops.
+    for pair in pairs.values():
+        if len(pair) != 2:
+            continue
+        assert pair["Skaks"][0] == pair["Base"][0]
+        for _, points, termination in pair.values():
+            scores[points] += 1
+            endings[termination] += 1
+    wins, draws, losses = (scores[x] for x in (1, 0.5, 0))
+    total = wins + draws + losses
+    assert log.rsplit("Games: ", 1)[1].startswith(
+        f"{total}, Wins: {wins}, Losses: {losses}, Draws: {draws},"
+    )
+    llr = re.findall(r"LLR: (-?[0-9.]+)", log)
+    print(
+        path.name,
+        total // 2,
+        "pairs",
+        wins,
+        draws,
+        losses,
+        f"{100 * (wins + draws / 2) / total:.2f}%",
+        llr[-1] if llr else "-",
+        dict(endings),
+    )
+
+
+for log in sorted(work.glob("*/match.log")):
+    check(log.parent)

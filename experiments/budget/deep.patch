@@ -1,0 +1,63 @@
+--- search.cpp
++++ search.cpp
+@@ -107,6 +107,8 @@
+   TimeManager* time_manager = nullptr;
+   std::uint64_t root_best_nodes = 0;
+   std::unique_ptr<RootOrdering> root_order;
++  bool deep_scout = experiment_enabled("SKAKS_DEEP_SCOUT", true);
++  bool deep_reduce = experiment_enabled("SKAKS_DEEP_REDUCE", true);
+   bool root_lmr = false;
+   bool prioritize_checks = experiment_enabled("SKAKS_PRIORITIZE_CHECKS");
+   int root_stability = 0;
+@@ -362,6 +364,7 @@
+   int ply_from_root = 0;
+   int repetition_start = 0;
+   bool allow_pvs = true;
++  bool scout_challenger = false;
+   int root_reduction = 0;
+   const Move* parent_move = nullptr;
+   AncestorEvaluations child_ancestors;
+@@ -558,7 +561,7 @@
+   if (need_full_search) {
+     const bool is_first_move = (move_number == 1);
+     const bool use_pvs = ctx.allow_pvs && ctx.is_pv && !is_first_move &&
+-                         ctx.ply_from_root > 0 && mate_safe_window &&
++                         (ctx.ply_from_root > 0 || ctx.scout_challenger) && mate_safe_window &&
+                          ctx.beta - ctx.alpha > 1;
+ 
+     if (use_pvs) {
+@@ -1403,7 +1406,7 @@
+   }
+ 
+   const bool order_root = ply_from_root == 0 && scratch.root_order &&
+-                          !restricted_search && depth >= 3;
++                          !restricted_search && depth >= 7;
+   bool root_ordered = false;
+   auto move_at = [&](uint16_t index) {
+     if (!order_root || (index == 0 && tt_code)) {
+@@ -1673,8 +1676,13 @@
+ 
+     // A reduced challenger that raises alpha gets the normal protected
+     // full-depth root search in evaluate_move. Never reduce a failing root.
++    // After six complete iterations, order quiets by previous subtree cost.
++    // Keep a wide window for the leader and all aspiration retries.
++    move_ctx.scout_challenger = scratch.deep_scout && ply_from_root == 0 &&
++        depth >= 7 && alpha > alpha_base && !restricted_search &&
++        !scratch.retrying && !in_check;
+     move_ctx.root_reduction = 0;
+-    if (ply_from_root == 0 && scratch.root_lmr && is_pv && !restricted_search &&
++    if (ply_from_root == 0 && depth >= 7 && scratch.root_lmr && is_pv && !restricted_search &&
+         !in_check && !scratch.retrying && alpha > alpha_base &&
+         alpha > -MATE_BOUND && beta < MATE_BOUND && beta - alpha > 1) {
+       move_ctx.root_reduction = search_detail::root_reduction(
+@@ -1995,8 +2003,8 @@
+   }
+   const bool multi_pv = params.pv_count > 1;
+   if (!multi_pv && static_excluded_count == 0) {
+-    scratch.root_lmr = experiment_enabled("SKAKS_ROOT_LMR");
+-    if (experiment_enabled("SKAKS_ROOT_ORDER")) {
++    scratch.root_lmr = scratch.deep_reduce;
++    if (experiment_enabled("SKAKS_ROOT_ORDER", true)) {
+       scratch.root_order = std::make_unique<RootOrdering>();
+     }
+   }

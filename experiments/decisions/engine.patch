@@ -1,0 +1,10 @@
+--- engine.cpp
++++ engine.cpp
+@@ -189,6 +189,7 @@
+ }
+ 
+ void Engine::clear_history() {
++  workers_.reset();
+   history_.key_history.fill(0);
+   history_.repetition_counts.fill(0);
+   history_.ply_count = 0;

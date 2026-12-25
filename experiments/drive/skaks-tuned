@@ -1,0 +1,7 @@
+#!/bin/sh
+# One-thread UCI launcher for the tested configuration.
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+unset SKAKS_DRIVE_FILE
+export SKAKS_DRIVE='71 28 71 3 136 0 1'
+exec "$root/build/chase/drive" --uci --no-polyglot --threads 1 "$@"

@@ -1,0 +1,103 @@
+--- search.cpp
++++ search.cpp
+@@ -107,6 +107,8 @@
+   TimeManager* time_manager = nullptr;
+   std::uint64_t root_best_nodes = 0;
+   std::unique_ptr<RootOrdering> root_order;
++  bool adaptive = experiment_enabled("SKAKS_ADAPTIVE");
++  bool carry = experiment_enabled("SKAKS_CARRY");
+   bool root_lmr = false;
+   bool prioritize_checks = experiment_enabled("SKAKS_PRIORITIZE_CHECKS");
+   int root_stability = 0;
+@@ -362,6 +364,7 @@
+   int ply_from_root = 0;
+   int repetition_start = 0;
+   bool allow_pvs = true;
++  bool scout_challenger = false;
+   int root_reduction = 0;
+   const Move* parent_move = nullptr;
+   AncestorEvaluations child_ancestors;
+@@ -558,7 +561,7 @@
+   if (need_full_search) {
+     const bool is_first_move = (move_number == 1);
+     const bool use_pvs = ctx.allow_pvs && ctx.is_pv && !is_first_move &&
+-                         ctx.ply_from_root > 0 && mate_safe_window &&
++                         (ctx.ply_from_root > 0 || ctx.scout_challenger) && mate_safe_window &&
+                          ctx.beta - ctx.alpha > 1;
+ 
+     if (use_pvs) {
+@@ -778,6 +781,7 @@
+   LazySmpContext* context = nullptr;
+   std::unique_ptr<NnueAdapter> nnue_adapter = nullptr;
+   std::unique_ptr<EvalCorrectionHistory> corr = nullptr;
++  HistoryTable::Matrix previous{};
+   int id = 0;
+ };
+ 
+@@ -1403,7 +1407,7 @@
+   }
+ 
+   const bool order_root = ply_from_root == 0 && scratch.root_order &&
+-                          !restricted_search && depth >= 3;
++                          !restricted_search && depth >= 6;
+   bool root_ordered = false;
+   auto move_at = [&](uint16_t index) {
+     if (!order_root || (index == 0 && tt_code)) {
+@@ -1673,12 +1677,21 @@
+ 
+     // A reduced challenger that raises alpha gets the normal protected
+     // full-depth root search in evaluate_move. Never reduce a failing root.
++    move_ctx.scout_challenger = false;
+     move_ctx.root_reduction = 0;
+     if (ply_from_root == 0 && scratch.root_lmr && is_pv && !restricted_search &&
+         !in_check && !scratch.retrying && alpha > alpha_base &&
+         alpha > -MATE_BOUND && beta < MATE_BOUND && beta - alpha > 1) {
+-      move_ctx.root_reduction = search_detail::root_reduction(
+-          depth, move_number, scratch.root_stability);
++      // Preserve the leader, forcing moves and the highest effort challengers.
++      const bool stable = scratch.root_stability >= 1;
++      if (depth >= 6 && quiet_like && move_number > (stable ? 3 : 7) &&
++          !move_ctx.tt_move && !search_detail::gives_check(board, move)) {
++        move_ctx.scout_challenger = true;
++        if (stable && depth >= 7 && move_number > 7 &&
++            scratch.ordering.history_score(move) <= 0)
++          move_ctx.root_reduction = search_detail::root_reduction(
++              depth, move_number, scratch.root_stability);
++      }
+     }
+ 
+     const bool can_split =
+@@ -1908,6 +1921,13 @@
+   scratch.local_abort = nullptr;
+   scratch.thread = tls_lazy_thread;
+   if (scratch.thread) {
++    if (scratch.carry) {
++      // The ordering object is mutable. Its only matrix accessor returns const.
++      auto& matrix = *const_cast<HistoryTable::Matrix*>(scratch.ordering.history_matrix());
++      for (std::size_t i = 0; i < matrix.size(); ++i)
++        for (std::size_t j = 0; j < matrix[i].size(); ++j)
++          matrix[i][j] = scratch.thread->previous[i][j] / 2;
++    }
+     scratch.nnue_adapter = scratch.thread->nnue_adapter.get();
+     scratch.corr = scratch.thread->corr.get();
+     if (!scratch.corr) {
+@@ -1995,8 +2015,8 @@
+   }
+   const bool multi_pv = params.pv_count > 1;
+   if (!multi_pv && static_excluded_count == 0) {
+-    scratch.root_lmr = experiment_enabled("SKAKS_ROOT_LMR");
+-    if (experiment_enabled("SKAKS_ROOT_ORDER")) {
++    scratch.root_lmr = scratch.adaptive;
++    if (scratch.adaptive) {
+       scratch.root_order = std::make_unique<RootOrdering>();
+     }
+   }
+@@ -2408,6 +2428,8 @@
+               << '\n';
+   }
+ 
++  if (scratch.carry && scratch.thread && last_completed_depth > 0)
++    scratch.thread->previous = *scratch.ordering.history_matrix();
+   return final_result;
+ }
+ 

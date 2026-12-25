@@ -1,0 +1,10 @@
+--- search.cpp
++++ search.cpp
+@@ -2507,6 +2507,7 @@
+     pool->start(helpers);
+     impl_ = std::move(pool);
+   }
++  clear_correction_history();
+   auto& coordinator = impl_->threads.front();
+   coordinator.nnue_adapter->reset(board);
+   auto& ctx = impl_->context;

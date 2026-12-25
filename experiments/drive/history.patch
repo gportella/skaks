@@ -1,0 +1,60 @@
+--- a/drive.cpp
++++ b/drive.cpp
+@@ -102,6 +102,21 @@
+ 
+ struct SearchScratch {
+   Trial trial;
++  struct HistoryProbe {
++    const char* log = std::getenv("SKAKS_LMR_LOG");
++    const char* option = std::getenv("SKAKS_LMR_DIVISOR");
++    double divisor = option ? std::max(1.0, std::atof(option)) : 0.0;
++    int eligible = 0, positive = 0, peak = 0, high = 0;
++    std::array<int, 4> changed{};
++    ~HistoryProbe() {
++      if (log && eligible) {
++        std::ofstream out(log, std::ios::app);
++        out << eligible << ' ' << positive << ' ' << peak << ' ' << high;
++        for (auto v : changed) out << ' ' << v;
++        out << '\n';
++      }
++    }
++  } probe;
+   bool protect_pv = experiment_enabled("SKAKS_TT_PV", true);
+   bool cutoff_only = experiment_enabled("SKAKS_TT_CUTOFF_ONLY", true);
+   bool stable_retry = experiment_enabled("SKAKS_STABLE_RETRY", true);
+@@ -486,8 +501,11 @@
+     if (ctx.is_pv) {
+       scaled -= sparams.lmr_pv_offset;
+     }
+-    scaled -= static_cast<double>(history_score) /
+-              std::max(sparams.lmr_history_divisor, 1.0);
++    auto& probe = scratch.probe;
++    const double divisor = probe.divisor > 0 ? probe.divisor :
++                           std::max(sparams.lmr_history_divisor, 1.0);
++    const double discount = history_score / divisor;
++    scaled -= discount;
+     if (ctx.tt_move) {
+       scaled -= 1.0;
+     }
+@@ -508,6 +526,21 @@
+       scaled += 0.5;
+     }
+ 
++    if (probe.log) {
++      ++probe.eligible;
++      probe.positive += history_score > 0;
++      probe.high += history_score > 8000;
++      probe.peak = std::max(history_score, probe.peak);
++      const double base = scaled + discount + (history_score > 8000 ? 0.5 : 0.0);
++      auto plies = [&](double r) {
++        return std::clamp(static_cast<int>(std::round(r)), 0, child_depth - 1);
++      };
++      std::size_t i = 0;
++      for (double d : {8000., 1024., 256., 64.}) {
++        probe.changed[i++] += plies(base) != plies(base - history_score / d -
++                                                   (history_score > 8000 ? 0.5 : 0.0));
++      }
++    }
+     const int tentative = static_cast<int>(std::round(scaled));
+     reduction = std::clamp(tentative, 0, child_depth - 1);
+   }

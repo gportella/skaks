@@ -1,0 +1,82 @@
+--- a/src/search.cpp
++++ b/src/search.cpp
+@@ -492,6 +492,17 @@
+     reduction = std::clamp(tentative, 0, child_depth - 1);
+   }
+ 
++  // Probe late exchanges at reduced depth. A score above alpha still
++  // triggers the full-depth verification below.
++  if (is_capture && !is_promo && !ctx.tt_move &&
++      ctx.ply_from_root > 0 && !ctx.is_pv && !ctx.parent_in_check &&
++      !in_check_after_move && child_depth >= 2 &&
++      move_number >= 3 && !king_move &&
++      piece_material_magnitude(move.captured_pc) <=
++          piece_material_magnitude(move.moving_pc)) {
++    reduction = 1;
++  }
++
+   const int search_depth = std::max(0, child_depth);
+   const bool mate_safe_window =
+       ctx.alpha > -MATE_BOUND && ctx.beta < MATE_BOUND;
+@@ -1198,8 +1209,19 @@
+         null_move_reduction =
+             std::min(null_move_reduction, sparams.null_move_reduction);
+       }
++      if (depth > null_min_depth) {
++        const bool improving = ancestors.grandparent &&
++                               static_eval_corrected > *ancestors.grandparent;
++        const int surplus = static_eval_corrected - beta;
++        constexpr int kNullSurplus = 136;
++        if (surplus >= kNullSurplus && improving) {
++          ++null_move_reduction;
++        } else if (!improving && surplus < kNullSurplus / 2) {
++          --null_move_reduction;
++        }
++      }
+       null_move_reduction =
+-          std::min(null_move_reduction, std::max(0, depth - 1));
++          std::clamp(null_move_reduction, 0, std::max(0, depth - 1));
+       SearchResult null_result = negamax(
+           board, std::max(0, depth - 1 - null_move_reduction), -beta, -alpha,
+           flip_side(stm), evaluator, scratch, ply + 1, repetition_start,
+@@ -1291,6 +1313,22 @@
+     draw.outcome = SearchResult::Outcome::DrawByStalemate;
+     draw.pv_length = 0;
+     return draw;
++  }
++
++  // Shallow reverse futility needs the legal-move check above so a
++  // favorable static evaluation cannot turn stalemate into a win.
++  if (depth <= 2 && !restricted_search && !is_pv && !in_check &&
++      beta == alpha + 1 && !is_mate_score(alpha) &&
++      !is_mate_score(beta) && !is_mate_score(static_eval_corrected)) {
++    const bool improving = ancestors.grandparent &&
++                           static_eval_corrected > *ancestors.grandparent;
++    const int margin = std::max(20, 71 * depth + 16 - (improving ? 28 : 0));
++    const int surplus = static_eval_corrected - beta;
++    if (surplus >= margin) {
++      SearchResult bound{};
++      bound.score = beta + surplus / 2;
++      return bound;
++    }
+   }
+ 
+   /**
+@@ -1606,13 +1644,14 @@
+     }
+     // futility pruning for quiet moves in non-PV nodes
+     // conditions for futility pruning
+-    if (!is_pv && quiet_like && child_depth_lmp <= 3 && child_depth_lmp >= 0 &&
+-        !parent_in_check) {
++    if (moves_tried > 0 && !is_pv && quiet_like && child_depth_lmp <= 3 &&
++        child_depth_lmp >= 0 && !parent_in_check) {
+       ensure_static_eval();
+       const auto margin =
+           search_params()
+               .futility_margins[static_cast<std::size_t>(child_depth_lmp)];
+-      if (static_eval_corrected + margin <= alpha) {
++      const int extra = depth == 1 ? 71 : 0;
++      if (static_eval_corrected + margin + extra <= alpha) {
+         if (search_stats_enabled()) {
+           search_stats().futility_prunes.fetch_add(1, std::memory_order_relaxed);
+         }

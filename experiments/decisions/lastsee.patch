@@ -1,0 +1,11 @@
+--- search.cpp
++++ search.cpp
+@@ -1618,7 +1618,7 @@
+       const int see = order_root ? static_exchange_eval(board, move)
+                                  : picker.capture_see(i);
+       int see_threshold = search_detail::capture_floor(depth, scratch.scale_see);
+-      if (depth <= 4) {
++      if (depth <= 4 && depth > 1) {
+         const int captured_value = piece_material_magnitude(move.captured_pc);
+         if (captured_value > 0 &&
+             captured_value <= sparams.see_capture_max_value) {

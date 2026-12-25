@@ -1,0 +1,82 @@
+--- a/src/search.cpp
++++ b/src/search.cpp
+@@ -29,6 +29,8 @@
+ #include <cstdlib>
+ #include <deque>
+ #include <iostream>
++#include <fstream>
++#include <string>
+ #include <memory>
+ #include <new>
+ #include <optional>
+@@ -50,6 +52,28 @@
+ namespace chess {
+ 
+ namespace {
++
++// Single-thread modes for the TT study. No change to TT score cutoffs.
++struct TTStudy {
++  std::string mode = std::getenv("TT_STUDY") ? std::getenv("TT_STUDY") : "base";
++  bool audit = mode == "audit";
++  bool upper = mode == "upper", cold = mode == "cold";
++  bool shallow = mode == "shallow", behind = mode == "behind";
++  bool learned = mode == "learned";
++  std::array<bool, 128> demote{};
++  std::ofstream out;
++
++  TTStudy() {
++    if (audit) out.open("audit.txt");
++    if (learned) {
++      std::ifstream input("demote.txt");
++      unsigned key;
++      while (input >> key) demote.at(key) = true;
++      if (!input.eof()) std::abort();
++    }
++  }
++};
++TTStudy study;
+ 
+ constexpr int kMaxAspirationAttempts = 24;
+ constexpr int kSingularMinDepth = 8;
+@@ -1239,6 +1263,27 @@
+   const auto* history_matrix = scratch.ordering.history_matrix();
+   const uint32_t counter_code =
+       parent_move ? scratch.ordering.counter_move(*parent_move) : 0;
++  unsigned bucket = 0;
++  if (tt_hit && has_cached_move && !is_pv && !restricted_search &&
++      !in_check && ply_from_root > 0 && depth >= 2 &&
++      cached_entry.best_move.moving_pc != OccupancyType::empty) {
++    const auto flag = orient_tt_flag(stm, cached_entry.flag);
++    const bool quiet = cached_move.captured_pc == OccupancyType::empty &&
++                       cached_move.promo_pc == OccupancyType::empty;
++    const bool cold = quiet && scratch.ordering.history_score(cached_move) <= 0;
++    const bool shallow = cached_entry.depth + 2 <= depth;
++    const bool upper = flag == TranspositionFlag::UpperBound;
++    bucket = (static_cast<unsigned>(flag) << 5) | (quiet ? 16u : 0u) |
++             (cold ? 8u : 0u) | (shallow ? 4u : 0u) |
++             (tt_score < beta ? 2u : 0u) | (is_cut_node ? 1u : 0u);
++    // Let the regular picker rank this move. It remains a legal candidate.
++    if ((upper && (study.upper || (study.cold && cold) ||
++                   (study.shallow && shallow))) ||
++        (study.behind && quiet && tt_score < beta && shallow) ||
++        (study.learned && study.demote[bucket])) {
++      has_cached_move = false;
++    }
++  }
+   MovePicker picker(board, stm, has_cached_move ? &cached_move : nullptr,
+                     scratch.killers, history_matrix, ply, counter_code,
+                     scratch.ordering.continuation_table(), parent_move, in_check);
+@@ -1773,6 +1818,13 @@
+                               diff);
+   }
+ 
++  if (study.audit && bucket && tt_code) {
++    const bool first = best.best_move.from == cached_move.from &&
++                       best.best_move.to == cached_move.to &&
++                       best.best_move.promo_pc == cached_move.promo_pc;
++    study.out << bucket << ' ' << (best.score >= beta ? (first ? 1 : 2) : 0)
++              << '\n';
++  }
+   // STORE TO TRANSPOSITION TABLE THE RESULT OF THIS NODE's SEARCH
+   if (tt) {
+     const int normalized_best = normalize_mate_score(best.score, ply);

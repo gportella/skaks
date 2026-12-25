@@ -86,6 +86,7 @@ public:
   SearchWorkers(SearchWorkers&&) noexcept;
   SearchWorkers& operator=(SearchWorkers&&) noexcept;
   void reset();
+  void clear_correction_history();
   SearchResult run(Board& board, SideToMove stm, const SearchParameters& params,
                    const EvaluatorFn& evaluator, MoveHistory* history,
                    TranspositionTable* tt, int repetition_start, int helpers);

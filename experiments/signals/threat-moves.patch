@@ -1,0 +1,56 @@
+--- moves.cpp
++++ moves.cpp
+@@ -46,12 +46,33 @@
+ 
+ namespace {
+ 
+-int quiet_score(uint32_t m, const KillerTable* killers,
++// Reward a minor escaping pawn attacks, and major pieces escaping
++// pawn or knight attacks. Check only the origin and destination.
++int threat_score(const Board& board, uint32_t m) {
++  const auto piece = static_cast<OccupancyType>(move_piece(m));
++  using enum OccupancyType;
++  if (piece == wP || piece == bP || piece == wK || piece == bK) {
++    return 0;
++  }
++  const bool white = board.side_to_move == SideToMove::White;
++  const auto pawns = board.pieces_bb[static_cast<size_t>(white ? Piece::bP : Piece::wP)];
++  const auto knights = board.pieces_bb[static_cast<size_t>(white ? Piece::bN : Piece::wN)];
++  const bool major = piece == wR || piece == bR || piece == wQ || piece == bQ;
++  const auto attacks = white ? ((pawns & NOT_FILE_A) >> 9) | ((pawns & NOT_FILE_H) >> 7)
++                             : ((pawns & NOT_FILE_A) << 7) | ((pawns & NOT_FILE_H) << 9);
++  auto threatened = [&](uint16_t square) {
++    return (attacks & bb_of(square)) || (major && (knights & KNIGHT_ATTACKS[square]));
++  };
++  return (major ? 384 : 192) *
++         (int(threatened(move_from(m))) - int(threatened(move_to(m))));
++}
++
++int quiet_score(const Board& board, uint32_t m, const KillerTable* killers,
+                 const std::array<std::array<int, 64>, 64>* history_heuristic,
+                 int ply, uint32_t counter_move_code,
+                 const ContinuationHistoryTable* continuation_heuristic,
+                 const Move* parent_move) {
+-  int key = 100'000;
++  int key = 100'000 + threat_score(board, m);
+   key += killer_priority(m, killers, ply);
+   if (history_heuristic != nullptr) {
+     const auto from = static_cast<std::size_t>(move_from(m));
+@@ -78,7 +99,7 @@
+     const Move* parent) {
+   ordered_count_ = prefix;
+   for (uint16_t i = move_count_; i < count; ++i) {
+-    const auto score = quiet_score(moves[i], killers, history, ply, counter,
++    const auto score = quiet_score(board_, moves[i], killers, history, ply, counter,
+                                    continuation, parent);
+     keys_[i] = {moves[i], score, i, kNotScored};
+   }
+@@ -119,7 +140,7 @@
+                                     piece_material_magnitude(pc));
+         key = 1'000'000 + capture_score + gain * 100;
+       } else {
+-        key = quiet_score(m, killers, history_heuristic, ply, counter_move_code,
++        key = quiet_score(board_, m, killers, history_heuristic, ply, counter_move_code,
+                           continuation_heuristic, parent_move);
+       }
+     }

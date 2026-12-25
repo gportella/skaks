@@ -1,0 +1,45 @@
+--- src/search.cpp
++++ src/search.cpp
+@@ -107,6 +107,9 @@
+   TimeManager* time_manager = nullptr;
+   std::uint64_t root_best_nodes = 0;
+   std::unique_ptr<RootOrdering> root_order;
++  bool quick = experiment_enabled("SKAKS_QUICK");
++  bool narrow = experiment_enabled("SKAKS_NARROW");
++  int iteration = 0;
+   bool root_lmr = false;
+   bool prioritize_checks = experiment_enabled("SKAKS_PRIORITIZE_CHECKS");
+   int root_stability = 0;
+@@ -558,7 +561,9 @@
+   if (need_full_search) {
+     const bool is_first_move = (move_number == 1);
+     const bool use_pvs = ctx.allow_pvs && ctx.is_pv && !is_first_move &&
+-                         ctx.ply_from_root > 0 && mate_safe_window &&
++                         (ctx.ply_from_root > 0 ||
++                          (scratch.quick && ctx.depth <= 5 && !scratch.retrying &&
++                           !ctx.parent_in_check)) && mate_safe_window &&
+                          ctx.beta - ctx.alpha > 1;
+ 
+     if (use_pvs) {
+@@ -1584,6 +1589,13 @@
+       }
+     };
+     const int move_number = moves_tried + 1;
++    if (scratch.narrow && scratch.iteration <= 5 && depth == 1 &&
++        !is_pv && !parent_in_check && !restricted_search && quiet_like &&
++        move_number > 5 && move_code != tt_code && move_code != counter_code &&
++        scratch.ordering.history_score(move) <= 0 &&
++        !is_mate_score(alpha) && !is_mate_score(beta) &&
++        !search_detail::gives_check(board, move))
++      continue;
+     int child_depth_lmp = depth - 1;
+     // LATE MOVE PRUNING, avoid searching very late quiet moves
+     // except in PV nodes or when in check
+@@ -2032,6 +2044,7 @@
+     if (scratch.root_order) {
+       scratch.root_order->current.fill(0);
+     }
++    scratch.iteration = current_depth;
+     scratch.root_stability = stable_depths;
+     excluded_count = static_excluded_count;
+     int pv_generated = 0;

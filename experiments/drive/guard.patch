@@ -1,0 +1,10 @@
+--- a/drive.cpp
++++ b/drive.cpp
+@@ -1321,6 +1321,7 @@
+ 
+   // Check mobility first. The shallow razor test has evaluated this node.
+   if (scratch.trial.slope && depth <= 2 && !restricted_search && !is_pv &&
++      (!parent_move || parent_move->captured_pc == OccupancyType::empty) &&
+       !in_check && beta == alpha + 1 && !is_mate_score(alpha) &&
+       !is_mate_score(beta) && !is_mate_score(static_eval_corrected)) {
+     const bool improving = ancestors.grandparent &&

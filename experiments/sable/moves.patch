@@ -1,0 +1,81 @@
+--- a/src/moves.cpp
++++ b/src/moves.cpp
+@@ -18,6 +18,7 @@
+ #include <algorithm>
+ #include <array>
+ #include <iostream>
++#include <optional>
+ 
+ namespace chess {
+ 
+@@ -46,6 +47,39 @@
+ 
+ namespace {
+ 
++// Group attacks by the cheapest enemy piece that can displace a mover.
++// Use the current occupancy as an ordering hint only, never for legality.
++struct QuietThreats {
++  Bitboard pawn, minor, rook;
++
++  explicit QuietThreats(const Board& board) {
++    const bool enemy_white = board.side_to_move == SideToMove::Black;
++    const auto* enemy = board.pieces_bb.data() + (enemy_white ? 0 : 6);
++    const auto occupied = board.occupancy[to_index(PieceColor::Both)];
++    const auto left = enemy[0] & NOT_FILE_A;
++    const auto right = enemy[0] & NOT_FILE_H;
++    pawn = enemy_white ? (left << 7) | (right << 9)
++                       : (left >> 9) | (right >> 7);
++    minor = pawn;
++    for (auto bits = enemy[1]; bits;)
++      minor |= KNIGHT_ATTACKS[to_index(poplsb(bits))];
++    for (auto bits = enemy[2]; bits;)
++      minor |= bishop_attacks_magic(poplsb(bits), occupied);
++    rook = minor;
++    for (auto bits = enemy[3]; bits;)
++      rook |= rook_attacks_magic(poplsb(bits), occupied);
++  }
++
++  int score(uint32_t move) const {
++    const int kind = (int(move_piece(move)) - 1) % 6;
++    if (kind < 1 || kind > 4) return 0;
++    const auto danger = kind == 4 ? rook : kind == 3 ? minor : pawn;
++    const int escape = (danger & bit_mask(move_from(move))) != 0;
++    const int exposed = (danger & bit_mask(move_to(move))) != 0;
++    return (escape - exposed) * (kind == 4 ? 4096 : 2048);
++  }
++};
++
+ int quiet_score(uint32_t m, const KillerTable* killers,
+                 const std::array<std::array<int, 64>, 64>* history_heuristic,
+                 int ply, uint32_t counter_move_code,
+@@ -77,10 +111,11 @@
+     uint32_t counter, const ContinuationHistoryTable* continuation,
+     const Move* parent) {
+   ordered_count_ = prefix;
++  const QuietThreats threats(board_);
+   for (uint16_t i = move_count_; i < count; ++i) {
+     const auto score = quiet_score(moves[i], killers, history, ply, counter,
+                                    continuation, parent);
+-    keys_[i] = {moves[i], score, i, kNotScored};
++    keys_[i] = {moves[i], score + threats.score(moves[i]), i, kNotScored};
+   }
+   move_count_ = count;
+ }
+@@ -95,6 +130,7 @@
+     const ContinuationHistoryTable* continuation_heuristic,
+     const Move* parent_move)
+     : board_(board), move_count_(move_count) {
++  std::optional<QuietThreats> threats;
+   for (uint16_t i = 0; i < move_count_; ++i) {
+     uint32_t m = moves[i];
+     int key = 0;
+@@ -119,7 +155,8 @@
+                                     piece_material_magnitude(pc));
+         key = 1'000'000 + capture_score + gain * 100;
+       } else {
+-        key = quiet_score(m, killers, history_heuristic, ply, counter_move_code,
++        if (!threats) threats.emplace(board);
++        key = threats->score(m) + quiet_score(m, killers, history_heuristic, ply, counter_move_code,
+                           continuation_heuristic, parent_move);
+       }
+     }

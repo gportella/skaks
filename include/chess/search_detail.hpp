@@ -4,8 +4,41 @@
 #include "chess/moves.hpp"
 
 #include <algorithm>
+#include <optional>
 
 namespace chess::search_detail {
+
+// Mate distances use the same absolute ply as normalize_mate_score.
+// The side to move can already be mated, but cannot win before its next move.
+// Return a bound only when the entire window is out of reach.
+inline constexpr std::optional<int> mate_distance_cutoff(int alpha, int beta,
+                                                        int ply) {
+  if (ply < 0 || ply >= MAX_PLY) {
+    return std::nullopt;
+  }
+  const int worst = -MATE_VALUE + ply;
+  const int best = MATE_VALUE - ply - 1;
+  if (beta <= worst) {
+    return worst;
+  }
+  if (alpha >= best) {
+    return best;
+  }
+  return std::nullopt;
+}
+
+// A fail-low only proves an overestimate if its upper bound is below
+// the evaluation. A fail-high must prove the opposite.
+inline constexpr bool informative_correction(int score, int evaluation,
+                                             int alpha, int beta) {
+  if (score <= alpha) {
+    return score < evaluation;
+  }
+  if (score >= beta) {
+    return score > evaluation;
+  }
+  return true;
+}
 
 // Keep repetition keys independent of the clock. Near a claim, searches
 // of the same position with different time left need distinct TT bounds.

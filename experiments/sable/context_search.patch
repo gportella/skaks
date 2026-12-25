@@ -1,0 +1,42 @@
+--- a/src/search.cpp
++++ b/src/search.cpp
+@@ -1,3 +1,4 @@
++#include "context.hpp"
+ #include "chess/search.hpp"
+ 
+ #include "chess/board_arithmetic.hpp"
+@@ -1236,6 +1237,7 @@
+       }
+     }
+   }
++  context_lab::history.enter(board, ply, parent_move);
+   const auto* history_matrix = scratch.ordering.history_matrix();
+   const uint32_t counter_code =
+       parent_move ? scratch.ordering.counter_move(*parent_move) : 0;
+@@ -1477,6 +1479,18 @@
+     alpha = std::max(alpha, score_value);
+     const bool cutoff_now = alpha >= beta;
+ 
++    if (!scratch.cutoff_history && !restricted_search && quiet_like) {
++      if (cutoff_now) {
++        const int bonus = std::min(depth * depth * 2, 256);
++        context_lab::history.learn(ply, current_move, bonus);
++        for (std::size_t j = 0; j < failed_count; ++j)
++          context_lab::history.learn(ply, decode_move(failed_quiets[j]), -bonus);
++      } else {
++        failed_quiets[failed_count++] = encode_move(
++            current_move.from, current_move.to, current_move.moving_pc,
++            current_move.captured_pc, current_move.promo_pc, current_move.flags);
++      }
++    }
+     if (scratch.cutoff_history && !restricted_search) {
+       if (cutoff_now) {
+         scratch.ordering.record_cutoff(parent_move, current_move, depth,
+@@ -1798,6 +1812,7 @@
+                              const SearchParameters& params,
+                              const EvaluatorFn& evaluator, MoveHistory* history,
+                              TranspositionTable* tt, int repetition_start) {
++  context_lab::history = {};
+   if (params.root_excluded_count == 0 && params.pv_count == 1) {
+     auto tb = syzygy::probe_root_dtz(board);
+     if ((!tb.available || !tb.best_move) && syzygy::available()) {

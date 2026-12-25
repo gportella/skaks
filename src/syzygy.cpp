@@ -4,9 +4,7 @@
 #include "chess/defaults.hpp"
 #include "chess/types.hpp"
 
-#include <algorithm>
 #include <cstdlib>
-#include <cstring>
 #include <filesystem>
 #include <string>
 #include <tbprobe.h>
@@ -35,9 +33,6 @@ bool can_probe(const Board& board) {
     return false;
   }
   if (board.castling_rights != CastlingRights::NoCastling) {
-    return false;
-  }
-  if (board.fifty_move_counter != 0) {
     return false;
   }
   return total_pieces(board) <= g_max_pieces;
@@ -140,7 +135,7 @@ std::string_view path() {
 
 ProbeResult probe_wdl(const Board& board) {
   ProbeResult result{};
-  result.available = can_probe(board);
+  result.available = board.fifty_move_counter == 0 && can_probe(board);
   if (!result.available) {
     return result;
   }
@@ -175,7 +170,14 @@ ProbeResult probe_wdl(const Board& board) {
   return result;
 }
 
-ProbeResult probe_root_wdl(const Board& board) {
+namespace {
+
+ProbeResult probe_root(const Board& board, bool dtz) {
+  // WDL alone cannot tell whether there is time left to convert a win.
+  const int clock = board.fifty_move_counter;
+  if (clock < 0 || clock >= 100 || (!dtz && clock != 0)) {
+    return {};
+  }
   ProbeResult result{};
   result.available = can_probe(board);
   if (!result.available) {
@@ -200,12 +202,16 @@ ProbeResult probe_root_wdl(const Board& board) {
   const bool turn = (board.side_to_move == SideToMove::White);
 
   TbRootMoves moves{};
-  const int ok =
-      tb_probe_root_wdl(white, black, kings, queens, rooks, bishops, knights,
-                        pawns, static_cast<unsigned>(board.fifty_move_counter),
-                        0, ep, turn, false, &moves);
+  // We play the first top-ranked move directly. Use Fathom's repetition
+  // mode to favor progress instead of tying all guaranteed wins.
+  const int ok = dtz
+      ? tb_probe_root_dtz(white, black, kings, queens, rooks, bishops, knights,
+                          pawns, static_cast<unsigned>(clock), 0, ep, turn,
+                          /*hasRepeated=*/true, /*useRule50=*/true, &moves)
+      : tb_probe_root_wdl(white, black, kings, queens, rooks, bishops, knights,
+                          pawns, 0, 0, ep, turn, /*useRule50=*/true, &moves);
   if (!ok || moves.size == 0) {
-    return result;
+    return {};
   }
 
   const TbRootMove* best = &moves.moves[0];
@@ -219,98 +225,39 @@ ProbeResult probe_root_wdl(const Board& board) {
   const int to = TB_MOVE_TO(best->move);
   const int promo = TB_MOVE_PROMOTES(best->move);
 
-  Move move{};
-  move.from = static_cast<uint16_t>(from);
-  move.to = static_cast<uint16_t>(to);
-  move.moving_pc = board.pieces[static_cast<std::size_t>(from)];
-  move.promo_pc = promo_from_tb(promo, board.side_to_move);
-  move.flags = 0;
-
-  OccupancyType captured = board.pieces[static_cast<std::size_t>(to)];
-  if (move.moving_pc == OccupancyType::wP ||
-      move.moving_pc == OccupancyType::bP) {
-    if (board.en_passant == to) {
-      move.flags |= kFlagEnPassant;
-      const int captured_sq =
-          (board.side_to_move == SideToMove::White) ? (to - 8) : (to + 8);
-      captured = board.pieces[static_cast<std::size_t>(captured_sq)];
+  const auto promotion = promo_from_tb(promo, board.side_to_move);
+  MoveList legal;
+  const auto count = generate_legal_moves(board, board.side_to_move, legal);
+  for (unsigned i = 0; i < count; ++i) {
+    const auto move = decode_move(legal[i]);
+    if (move.from != from || move.to != to || move.promo_pc != promotion) {
+      continue;
     }
+    // Fathom's root_probe_dtz and root_probe_wdl use +/-900 as the
+    // rule-50 boundary. tbScore is a display value, not a WDL code.
+    const int rank = best->tbRank;
+    if (rank >= 900) {
+      result.wdl = TB_WIN;
+    } else if (rank <= -900) {
+      result.wdl = TB_LOSS;
+    } else {
+      result.wdl = rank > 0 ? TB_CURSED_WIN : rank < 0 ? TB_BLESSED_LOSS : TB_DRAW;
+    }
+    result.score = wdl_to_score(static_cast<unsigned>(result.wdl));
+    result.best_move = move;
+    return result;
   }
-  move.captured_pc = captured;
+  return {};
+}
 
-  result.best_move = move;
-  result.wdl = static_cast<int>(best->tbScore);
-  result.score = wdl_to_score(static_cast<unsigned>(best->tbScore));
-  return result;
+} // namespace
+
+ProbeResult probe_root_wdl(const Board& board) {
+  return probe_root(board, false);
 }
 
 ProbeResult probe_root_dtz(const Board& board) {
-  ProbeResult result{};
-  result.available = can_probe(board);
-  if (!result.available) {
-    return result;
-  }
-
-  const Bitboard white =
-      board.occupancy[static_cast<std::size_t>(PieceColor::White)];
-  const Bitboard black =
-      board.occupancy[static_cast<std::size_t>(PieceColor::Black)];
-  const Bitboard kings = piece_bb(board, Piece::wK) | piece_bb(board, Piece::bK);
-  const Bitboard queens =
-      piece_bb(board, Piece::wQ) | piece_bb(board, Piece::bQ);
-  const Bitboard rooks = piece_bb(board, Piece::wR) | piece_bb(board, Piece::bR);
-  const Bitboard bishops =
-      piece_bb(board, Piece::wB) | piece_bb(board, Piece::bB);
-  const Bitboard knights =
-      piece_bb(board, Piece::wN) | piece_bb(board, Piece::bN);
-  const Bitboard pawns = piece_bb(board, Piece::wP) | piece_bb(board, Piece::bP);
-  const unsigned ep =
-      (board.en_passant >= 0) ? static_cast<unsigned>(board.en_passant) : 0u;
-  const bool turn = (board.side_to_move == SideToMove::White);
-
-  TbRootMoves moves{};
-  const int ok =
-      tb_probe_root_dtz(white, black, kings, queens, rooks, bishops, knights,
-                        pawns, static_cast<unsigned>(board.fifty_move_counter),
-                        0, ep, turn, false, false, &moves);
-  if (!ok || moves.size == 0) {
-    return result;
-  }
-
-  const TbRootMove* best = &moves.moves[0];
-  for (unsigned i = 1; i < moves.size; ++i) {
-    if (moves.moves[i].tbRank > best->tbRank) {
-      best = &moves.moves[i];
-    }
-  }
-
-  const int from = TB_MOVE_FROM(best->move);
-  const int to = TB_MOVE_TO(best->move);
-  const int promo = TB_MOVE_PROMOTES(best->move);
-
-  Move move{};
-  move.from = static_cast<uint16_t>(from);
-  move.to = static_cast<uint16_t>(to);
-  move.moving_pc = board.pieces[static_cast<std::size_t>(from)];
-  move.promo_pc = promo_from_tb(promo, board.side_to_move);
-  move.flags = 0;
-
-  OccupancyType captured = board.pieces[static_cast<std::size_t>(to)];
-  if (move.moving_pc == OccupancyType::wP ||
-      move.moving_pc == OccupancyType::bP) {
-    if (board.en_passant == to) {
-      move.flags |= kFlagEnPassant;
-      const int captured_sq =
-          (board.side_to_move == SideToMove::White) ? (to - 8) : (to + 8);
-      captured = board.pieces[static_cast<std::size_t>(captured_sq)];
-    }
-  }
-  move.captured_pc = captured;
-
-  result.best_move = move;
-  result.wdl = static_cast<int>(best->tbScore);
-  result.score = wdl_to_score(static_cast<unsigned>(best->tbScore));
-  return result;
+  return probe_root(board, true);
 }
 
 } // namespace chess::syzygy

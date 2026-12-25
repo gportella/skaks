@@ -1,0 +1,125 @@
+--- a/src/search.cpp
++++ b/src/search.cpp
+@@ -29,6 +29,8 @@
+ #include <cstdlib>
+ #include <deque>
+ #include <iostream>
++#include <fstream>
++#include <sstream>
+ #include <memory>
+ #include <new>
+ #include <optional>
+@@ -77,9 +79,29 @@
+   search_detail::RootEffort previous{};
+   search_detail::RootEffort current{};
+   std::array<uint32_t, kMaxMovementCount> moves{};
++};
++
++// Single-thread experimental binary. One set of parameters per search.
++struct Trial {
++  int slope = 0, improving = 0, quiet = 0, capture = 0, null_margin = 0;
++  int root = 0, first = 0;
++  Trial() {
++    auto read = [&](std::istream& in) {
++      if (!(in >> slope >> improving >> quiet >> capture >> null_margin >> root >> first))
++        std::abort();
++    };
++    if (const char* path = std::getenv("SKAKS_DRIVE_FILE")) {
++      std::ifstream in(path);
++      read(in);
++    } else if (const char* values = std::getenv("SKAKS_DRIVE")) {
++      std::istringstream in(values);
++      read(in);
++    }
++  }
+ };
+ 
+ struct SearchScratch {
++  Trial trial;
+   bool protect_pv = experiment_enabled("SKAKS_TT_PV", true);
+   bool cutoff_only = experiment_enabled("SKAKS_TT_CUTOFF_ONLY", true);
+   bool stable_retry = experiment_enabled("SKAKS_STABLE_RETRY", true);
+@@ -490,6 +512,14 @@
+     reduction = std::clamp(tentative, 0, child_depth - 1);
+   }
+ 
++  // Only reduce late, non-checking captures of no material advantage.
++  if (scratch.trial.capture && is_capture && !is_promo && !ctx.tt_move &&
++      ctx.ply_from_root > 0 && !ctx.is_pv && !ctx.parent_in_check &&
++      !in_check_after_move && child_depth >= 2 &&
++      move_number >= scratch.trial.capture && !king_move &&
++      piece_material_magnitude(move.captured_pc) <= piece_material_magnitude(move.moving_pc))
++    reduction = 1;
++
+   const int search_depth = std::max(0, child_depth);
+   const bool mate_safe_window =
+       ctx.alpha > -MATE_BOUND && ctx.beta < MATE_BOUND;
+@@ -545,7 +575,7 @@
+   if (need_full_search) {
+     const bool is_first_move = (move_number == 1);
+     const bool use_pvs = ctx.allow_pvs && ctx.is_pv && !is_first_move &&
+-                         ctx.ply_from_root > 0 && mate_safe_window &&
++                         (ctx.ply_from_root > 0 || scratch.trial.root) && mate_safe_window &&
+                          ctx.beta - ctx.alpha > 1;
+ 
+     if (use_pvs) {
+@@ -1185,8 +1215,17 @@
+         null_move_reduction =
+             std::min(null_move_reduction, sparams.null_move_reduction);
+       }
++      if (scratch.trial.null_margin && depth > null_min_depth) {
++        const bool improving = ancestors.grandparent &&
++                               static_eval_corrected > *ancestors.grandparent;
++        const int surplus = static_eval_corrected - beta;
++        if (surplus >= scratch.trial.null_margin && improving)
++          ++null_move_reduction;
++        else if (!improving && surplus < scratch.trial.null_margin / 2)
++          --null_move_reduction;
++      }
+       null_move_reduction =
+-          std::min(null_move_reduction, std::max(0, depth - 1));
++          std::clamp(null_move_reduction, 0, std::max(0, depth - 1));
+       SearchResult null_result = negamax(
+           board, std::max(0, depth - 1 - null_move_reduction), -beta, -alpha,
+           flip_side(stm), evaluator, scratch, ply + 1, repetition_start,
+@@ -1278,6 +1317,22 @@
+     draw.outcome = SearchResult::Outcome::DrawByStalemate;
+     draw.pv_length = 0;
+     return draw;
++  }
++
++  // Check mobility first. The shallow razor test has evaluated this node.
++  if (scratch.trial.slope && depth <= 2 && !restricted_search && !is_pv &&
++      !in_check && beta == alpha + 1 && !is_mate_score(alpha) &&
++      !is_mate_score(beta) && !is_mate_score(static_eval_corrected)) {
++    const bool improving = ancestors.grandparent &&
++                           static_eval_corrected > *ancestors.grandparent;
++    const int margin = std::max(20, scratch.trial.slope * depth + 16 -
++                                       (improving ? scratch.trial.improving : 0));
++    const int surplus = static_eval_corrected - beta;
++    if (surplus >= margin) {
++      SearchResult bound{};
++      bound.score = beta + surplus / 2;
++      return bound;
++    }
+   }
+ 
+   /**
+@@ -1593,13 +1648,15 @@
+     }
+     // futility pruning for quiet moves in non-PV nodes
+     // conditions for futility pruning
+-    if (!is_pv && quiet_like && child_depth_lmp <= 3 && child_depth_lmp >= 0 &&
++    if ((!scratch.trial.first || moves_tried > 0) &&
++        !is_pv && quiet_like && child_depth_lmp <= 3 && child_depth_lmp >= 0 &&
+         !parent_in_check) {
+       ensure_static_eval();
+       const auto margin =
+           search_params()
+               .futility_margins[static_cast<std::size_t>(child_depth_lmp)];
+-      if (static_eval_corrected + margin <= alpha) {
++      const int extra = depth == 1 ? scratch.trial.quiet : 0;
++      if (static_eval_corrected + margin + extra <= alpha) {
+         if (search_stats_enabled()) {
+           search_stats().futility_prunes.fetch_add(1, std::memory_order_relaxed);
+         }

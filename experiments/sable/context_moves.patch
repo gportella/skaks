@@ -1,0 +1,16 @@
+--- a/src/moves.cpp
++++ b/src/moves.cpp
+@@ -1,3 +1,4 @@
++#include "context.hpp"
+ #include "chess/moves.hpp"
+ 
+ #include "chess/attack_masks.hpp"
+@@ -51,7 +52,7 @@
+                 int ply, uint32_t counter_move_code,
+                 const ContinuationHistoryTable* continuation_heuristic,
+                 const Move* parent_move) {
+-  int key = 100'000;
++  int key = 100'000 + context_lab::history.score(ply, decode_move(m));
+   key += killer_priority(m, killers, ply);
+   if (history_heuristic != nullptr) {
+     const auto from = static_cast<std::size_t>(move_from(m));

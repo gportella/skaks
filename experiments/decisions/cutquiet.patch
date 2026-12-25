@@ -1,0 +1,14 @@
+--- search.cpp
++++ search.cpp
+@@ -1600,6 +1600,11 @@
+         is_killer = (move_code == primary) || (move_code == secondary);
+       }
+       int limit = lmp_limits[child_depth_lmp];
++      // When the expected cutoff has not materialized, give two more
++      // moves a chance before pruning the remaining quiets.
++      if (is_cut_node) {
++        limit += 2;
++      }
+       if (history_score > 10000) {
+         limit += 2;
+       }

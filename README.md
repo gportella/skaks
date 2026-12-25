@@ -51,24 +51,28 @@ To install the release binary under `~/bin`, run `cmake --install build/release 
 | Move generation | Bitboards, precomputed attacks and magic bitboards for sliding pieces. A legal transposition move can be tried before generating the remaining moves. |
 | Search | Iterative deepening, negamax alpha-beta, principal variation search and aspiration windows. A move that beats a reduced search window gets a closer look. |
 | Move ordering | Try the cached move first. Rank captures by victim, attacker and static exchange evaluation (SEE). Even exchanges rank ahead of ordinary quiet moves. Killers, countermoves and history tables guide quiet moves. |
-| Selectivity | Late move reductions depend on depth, move number, history and node type. Null-move, futility and SEE pruning skip unlikely improvements. Quiescence resolves tactical continuations and checks. |
-| Evaluation | Incremental Stockfish 18 NNUE updates through the Skaks adapter. The adapter converts evaluation units to centipawns. Search also learns corrections from earlier positions. |
+| Selectivity | Late move reductions cover quiet moves and selected late captures. Shallow reverse futility and null-move reductions use the change in static evaluation. Quiescence checks forcing captures before discarding losing exchanges. Mate-distance pruning cuts lines that cannot improve the result. |
+| Evaluation | Incremental Stockfish 18 NNUE updates through the Skaks adapter. The adapter converts evaluation units to centipawns. Workers retain evaluation corrections across moves. They learn from quiet best moves outside check when the score or bound establishes the direction of the error. A new game clears the corrections. |
 | Draws and endings | Repetition history, insufficient material, the fifty-move rule and optional Syzygy probes. A checkmating move takes precedence over a draw claim. |
 | Clock management | Soft and hard deadlines account for time remaining and increment. Stable best moves can finish early. A falling score or changing principal variation can justify another iteration. The default bullet horizon is 20 moves unless the GUI supplies `movestogo`. |
+
+The UCI `seldepth` value tracks the deepest ply reached across iterations, retries, quiescence and collected helper results. Skaks searches at least one move before using static exchange evaluation to prune captures. When the leading moves fail to produce an expected cutoff, Skaks raises the late quiet move limit by two. The [decision audit](experiments/decisions/README.md) explains both changes and their match results. See also the [search experiments](experiments/drive/README.md), [depth study against Sable](experiments/budget/README.md) and [position suite](validation_puzzles/engine_lab/README.md).
 
 ### Evaluation choices
 
 I tried tuning the handcrafted evaluation with piece-square tables, Texel fitting and self-play. Fitting game results better didn’t consistently translate into better play. In an early 954-game Fastchess comparison at 5 seconds plus 100 ms per move, the NNUE build scored 739 wins, 181 losses and 34 draws against the handcrafted build. That result motivated the switch to NNUE.
 
+The Stockfish 18 adapter caches uncorrected evaluations by position and exact halfmove clock. Each adapter uses 256 KiB for the cache. See the [speed measurements](experiments/speed/README.md) for time to depth, game results and verification.
+
 CMake checks the two network files in `sf_nnue/` and downloads missing files into the build directory. Set `-Dnnue_dir=/path/to/networks` to supply them locally. Supported AArch64 builds enable NEON by default. To experiment with the handcrafted evaluator, configure with `-DSKAKS_ENABLE_HCE=ON` and run with `--no-nnue --uci`.
 
 ## Versions
 
-The engine reports **0.21.1**. The first row describes changes on `main` since that release. Use `git rev-parse --short HEAD` alongside the engine version when recording benchmarks.
+The engine reports **0.22.0**. Use `git rev-parse --short HEAD` alongside the engine version when recording benchmarks.
 
 | Version | Changes |
 | --- | --- |
-| `main` after 0.21.1 | Negamax port, staged move generation, NNUE score conversion and promotion fixes, stronger late move reductions, revised clock allocation, endgame draw handling and reusable search workers. |
+| 0.22.0 | Negamax, staged move generation, cached NNUE scores, filtered correction history, revised reductions and time management, reusable search workers, selective depth reporting and clock-aware Syzygy root probing. |
 | [0.21.1](https://github.com/gportella/skaks/commit/92aa81ef802fbd4eb420345f66322d07887a2e2b) | Protected root searches and quiescence fixes. |
 | [0.21.0](https://github.com/gportella/skaks/commit/a8713270ed8964e1cb8430c2d84775342a74aecb) | Stockfish 18 NNUE and UCI pondering. |
 | [0.20.12-clock](https://github.com/gportella/skaks/commit/8d3a3243ab013de11bc7108ca86091787799398f) | Fixed deadlines and time allocation between completed depths. |

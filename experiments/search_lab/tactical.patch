@@ -1,0 +1,18 @@
+--- a/src/search.cpp
++++ b/src/search.cpp
+@@ -1239,6 +1239,15 @@
+   const auto* history_matrix = scratch.ordering.history_matrix();
+   const uint32_t counter_code =
+       parent_move ? scratch.ordering.counter_move(*parent_move) : 0;
++  // Re-rank tactical upper-bound moves below beta with the ordinary picker.
++  if (tt_hit && has_cached_move && !is_pv && !restricted_search &&
++      !in_check && ply_from_root > 0 && depth >= 2 && tt_score < beta &&
++      cached_entry.best_move.moving_pc != OccupancyType::empty &&
++      orient_tt_flag(stm, cached_entry.flag) == TranspositionFlag::UpperBound &&
++      (cached_move.captured_pc != OccupancyType::empty ||
++       cached_move.promo_pc != OccupancyType::empty)) {
++    has_cached_move = false;
++  }
+   MovePicker picker(board, stm, has_cached_move ? &cached_move : nullptr,
+                     scratch.killers, history_matrix, ply, counter_code,
+                     scratch.ordering.continuation_table(), parent_move, in_check);

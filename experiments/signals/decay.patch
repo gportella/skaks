@@ -1,0 +1,19 @@
+--- search.cpp
++++ search.cpp
+@@ -2506,6 +2506,16 @@
+     auto pool = std::make_unique<Impl>();
+     pool->start(helpers);
+     impl_ = std::move(pool);
++  }
++  for (auto& worker : impl_->threads) {
++    auto fade = [](auto& table) {
++      for (auto& side : table)
++        for (auto& value : side)
++          value /= 4;
++    };
++    fade(worker.corr->pawn_corr);
++    fade(worker.corr->nonpawn_corr);
++    fade(worker.corr->cont_corr);
+   }
+   auto& coordinator = impl_->threads.front();
+   coordinator.nnue_adapter->reset(board);

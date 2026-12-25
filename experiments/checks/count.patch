@@ -1,0 +1,36 @@
+--- search_detail.hpp
++++ search_detail.hpp
+@@ -5,6 +5,7 @@
+ 
+ #include <algorithm>
+ #include <optional>
++#include <cstdio>
+ 
+ namespace chess::search_detail {
+ 
+@@ -62,7 +63,16 @@
+ 
+ // The caller has already generated legal moves. A direct check lands on a
+ // king attack ray or knight square. Only a vacated ray can uncover a slider.
++struct CheckCounts {
++  unsigned long long calls = 0, played = 0, checks = 0;
++  ~CheckCounts() {
++    std::fprintf(stderr, "check calls %llu played %llu checks %llu\n", calls, played, checks);
++  }
++};
++inline thread_local CheckCounts check_counts;
++
+ inline bool gives_check(Board& board, const Move& move) {
++  ++check_counts.calls;
+   const auto enemy = flip_side(board.side_to_move);
+   const auto king = static_cast<std::size_t>(board.king_positions[to_index(enemy)]);
+   const auto rays = queen_rays(king);
+@@ -74,6 +84,8 @@
+   }
+   const auto undo = make_move(board, move);
+   const bool check = is_check(board, enemy);
++  ++check_counts.played;
++  check_counts.checks += check;
+   undo_move(board, undo);
+   return check;
+ }

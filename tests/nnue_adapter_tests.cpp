@@ -130,6 +130,22 @@ TEST(NnueAdapterTest, CapturePromotionAndRecaptureMatchFresh) {
   }
 }
 
+TEST(NnueAdapterTest, RepeatedPositionUsesExactRule50Clock) {
+  ensure_nnue_init();
+  const auto early = initial_board(
+      "q5k1/1Rp2rb1/r1np1npp/3Npp2/2P5/1Q1P2P1/P2NPP1P/2B2RK1 w - - 5 17");
+  const auto late = initial_board(
+      "q5k1/1Rp2rb1/r1np1npp/3Npp2/2P5/1Q1P2P1/P2NPP1P/2B2RK1 w - - 60 45");
+  ASSERT_EQ(early.position_key, late.position_key);
+  ASSERT_NE(evaluate_nnue_stockfish(early), evaluate_nnue_stockfish(late));
+  NnueAdapter adapter;
+  for (const Board* board : {&early, &late, &early}) {
+    adapter.reset(*board);
+    verify_incremental_matches_refresh(*board, adapter);
+    verify_incremental_matches_refresh(*board, adapter);
+  }
+}
+
 TEST(NnueAdapterTest, Stockfish18CentipawnsAreWhiteRelative) {
   ensure_nnue_init();
   // Stockfish 18 eval with the bundled networks gives +0.50 for White.

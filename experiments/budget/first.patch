@@ -1,0 +1,15 @@
+--- search.cpp
++++ search.cpp
+@@ -1611,9 +1611,9 @@
+         continue;
+       }
+     }
+-    // Skip captures with negative SEE in non-PV nodes,
+-    // not in check and not TT move
+-    if (is_capture && !is_pv && !parent_in_check &&
++    // Establish a score before pruning captures. The shallow SEE threshold
++    // can discard even an equal exchange when it is the leading move.
++    if (moves_tried > 0 && is_capture && !is_pv && !parent_in_check &&
+         (!has_cached_move || move_code != tt_code)) {
+       const int see = order_root ? static_exchange_eval(board, move)
+                                  : picker.capture_see(i);

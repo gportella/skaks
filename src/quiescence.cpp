@@ -90,6 +90,11 @@ std::optional<int> quiescence_impl(
     search_stats().quiescence_nodes.fetch_add(1, std::memory_order_relaxed);
   }
 
+  if (ply > entry_ply) {
+    if (const auto bound = search_detail::mate_distance_cutoff(alpha, beta, ply)) {
+      return *bound;
+    }
+  }
   if (search_detail::drawn_position(board, stm)) {
     return 0;
   }
@@ -237,15 +242,13 @@ std::optional<int> quiescence_impl(
   for (uint16_t i = 0; i < move_count; ++i) {
     Move move = decode_move(ranked_moves[i]);
 
+    bool losing_exchange = false;
     // Losing the attacker immediately still breaks even when taking
     // an equal or more valuable piece (also true after promotion).
     if (!in_check && move.captured_pc != OccupancyType::empty &&
         piece_material_magnitude(move.moving_pc) >
             piece_material_magnitude(move.captured_pc)) {
-      const int see = ranked_moves.capture_see(board, i);
-      if (see < 0) {
-        continue;
-      }
+      losing_exchange = ranked_moves.capture_see(board, i) < 0;
     }
 
     if (!in_check) {
@@ -275,9 +278,12 @@ std::optional<int> quiescence_impl(
         }
       }
 
-      if (stand_pat + delta_gain + sparams.quiescence_delta_margin <= alpha &&
+      // SEE only examines exchanges on the target square. A sacrifice
+      // with check can force mate on a different square.
+      if ((losing_exchange ||
+           stand_pat + delta_gain + sparams.quiescence_delta_margin <= alpha) &&
           !search_detail::gives_check(board, move)) {
-        if (search_stats_enabled()) {
+        if (!losing_exchange && search_stats_enabled()) {
           search_stats().quiescence_delta_prunes.fetch_add(
               1, std::memory_order_relaxed);
         }

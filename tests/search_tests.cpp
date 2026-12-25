@@ -16,6 +16,21 @@ namespace {
 
 using chess::SideToMove;
 
+TEST(SearchCorrection, BoundsMustProveDirectionOfEvaluationError) {
+  using chess::search_detail::informative_correction;
+  // An exact score can correct in either direction.
+  EXPECT_TRUE(informative_correction(10, -50, 0, 20));
+  EXPECT_TRUE(informative_correction(10, 50, 0, 20));
+  // A lower bound of 20 says nothing about an estimate of 30.
+  EXPECT_FALSE(informative_correction(20, 30, 0, 20));
+  EXPECT_FALSE(informative_correction(20, 20, 0, 20));
+  EXPECT_TRUE(informative_correction(21, 20, 0, 20));
+  // An upper bound of -20 says nothing about an estimate of -30.
+  EXPECT_FALSE(informative_correction(-20, -30, -20, 0));
+  EXPECT_FALSE(informative_correction(-20, -20, -20, 0));
+  EXPECT_TRUE(informative_correction(-21, -20, -20, 0));
+}
+
 TEST(SearchPruning, DepthSlopesPreserveBaselineAndShallowRules) {
   using namespace chess::search_detail;
   for (int d = 1; d <= 12; ++d) {
@@ -693,4 +708,156 @@ TEST(SearchWorkers, ReusesHelperAfterCancellationAndReplacesItOnReset) {
   EXPECT_EQ(search("kr6/8/8/8/8/8/8/7K b - - 0 1", false), first);
   workers.reset();
   EXPECT_GT(search("7k/8/8/8/8/8/8/KR6 w - - 0 1", false), first);
+}
+
+TEST(SearchWorkers, CorrectionHistorySurvivesSearchUntilNewGame) {
+  using namespace chess;
+  SearchWorkers workers;
+  auto board = initial_board(kStartFEN);
+  SearchParameters params{};
+  params.depth = 5;
+  params.limits.use_nodes = true;
+  params.limits.node_limit = 200000;
+  // Give static evaluation a systematic side-to-move bias to learn.
+  const EvaluatorFn evaluate = [](const Board& position, NnueAdapter*) {
+    return position.material_score +
+           (position.side_to_move == SideToMove::White ? 150 : -150);
+  };
+  for (int helpers : {0, 1}) {
+    const auto run = [&] {
+      return workers.run(board, board.side_to_move, params, evaluate,
+                         nullptr, nullptr, 0, helpers);
+    };
+    const auto cold = run();
+    const auto warm = run();
+    EXPECT_NE(warm.nodes, cold.nodes);
+    workers.clear_correction_history();
+    const auto cleared = run();
+    EXPECT_EQ(cleared.nodes, cold.nodes);
+    EXPECT_EQ(cleared.score, cold.score);
+    EXPECT_EQ(cleared.best_move.from, cold.best_move.from);
+    EXPECT_EQ(cleared.best_move.to, cold.best_move.to);
+  }
+}
+
+TEST(SearchWorkers, SerialCoordinatorResetsAfterNodeLimitAndBoardChange) {
+  using namespace chess;
+  SearchWorkers workers;
+  const auto owner = std::this_thread::get_id();
+  NnueAdapter* adapter = nullptr;
+  const EvaluatorFn evaluate = [&](const Board& board, NnueAdapter* current) {
+    EXPECT_EQ(owner, std::this_thread::get_id());
+    EXPECT_NE(current, nullptr);
+    if (!adapter) {
+      adapter = current;
+    }
+    EXPECT_EQ(adapter, current);
+    return board.material_score;
+  };
+  auto board = initial_board("7k/8/8/8/8/8/8/KR6 w - - 0 1");
+  const auto original = board.position_key;
+  SearchParameters params{};
+  params.depth = 8;
+  params.limits.use_nodes = true;
+  params.limits.node_limit = 100;
+  const auto limited = workers.run(board, board.side_to_move, params, evaluate,
+                                   nullptr, nullptr, 0, 0);
+  EXPECT_EQ(limited.nodes, 100u);
+  EXPECT_EQ(board.position_key, original);
+  ASSERT_NE(adapter, nullptr);
+
+  auto next = initial_board("kr6/8/8/8/8/8/8/7K b - - 0 1");
+  params.limits = {};
+  params.depth = 4;
+  const auto reused = workers.run(next, next.side_to_move, params, evaluate,
+                                  nullptr, nullptr, 0, 0);
+  const auto fresh = search_position(
+      next, next.side_to_move, params,
+      [](const Board& position, NnueAdapter*) { return position.material_score; });
+  EXPECT_EQ(reused.searched_depth, params.depth);
+  EXPECT_EQ(reused.nodes, fresh.nodes);
+  EXPECT_EQ(reused.score, fresh.score);
+  EXPECT_EQ(reused.best_move.from, fresh.best_move.from);
+  EXPECT_EQ(reused.best_move.to, fresh.best_move.to);
+}
+
+TEST(SearchDepth, ImmediateMateEndsBudgetedSearchAtNonzeroRootPly) {
+  using namespace chess;
+  for (const auto* fen : {"7k/8/5KQ1/8/8/8/8/8 w - - 0 1",
+                          "8/8/8/8/8/5kq1/8/7K b - - 0 1"}) {
+    SCOPED_TRACE(fen);
+    auto board = initial_board(fen);
+    MoveHistory history{};
+    history.ply_count = 11;
+    SearchParameters params{};
+    params.depth = 12;
+    params.limits.use_nodes = true;
+    params.limits.node_limit = 12000;
+    const EvaluatorFn evaluate = [](const Board&, NnueAdapter*) { return 0; };
+    auto run = [&] {
+      return search_position(board, board.side_to_move, params, evaluate,
+                             &history);
+    };
+    const auto mate = run();
+    EXPECT_EQ(orient_score(board.side_to_move, mate.score), MATE_VALUE - 11);
+    EXPECT_EQ(mate.searched_depth, 1);
+    EXPECT_LT(mate.nodes, params.limits.node_limit);
+    params.limits.use_nodes = false;
+    const auto fixed = run();
+    EXPECT_EQ(fixed.searched_depth, params.depth);
+    EXPECT_EQ(fixed.score, mate.score);
+    EXPECT_LT(fixed.selective_depth, fixed.searched_depth);
+  }
+}
+
+TEST(SearchDepth, ReportsDeepestVisitedPlyRelativeToRoot) {
+  using namespace chess;
+  auto board = initial_board("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+  MoveHistory history{};
+  history.ply_count = 11;
+  SearchParameters params{};
+  params.depth = 1;
+  const EvaluatorFn evaluate = [](const Board& position, NnueAdapter*) {
+    return position.material_score;
+  };
+  auto result = search_position(board, board.side_to_move, params, evaluate,
+                                &history);
+  EXPECT_EQ(result.selective_depth, 1);
+  int peak = 0;
+  params.depth = 8;
+  params.limits.use_nodes = true;
+  params.limits.node_limit = 5000;
+  params.info_callback = [&](const SearchResult& info) {
+    EXPECT_GE(info.selective_depth, peak);
+    peak = info.selective_depth;
+  };
+  result = search_position(board, board.side_to_move, params, evaluate, &history);
+  EXPECT_GT(peak, 0);
+  EXPECT_GE(result.selective_depth, peak);
+}
+
+TEST(SearchQuiescence, SeesMatingSacrificeWithNegativeExchange) {
+  // 1.Qxg8+ Rxg8 2.Nxf7#. Material on g8 alone cannot justify the queen.
+  auto board = chess::initial_board("5rbk/5p1p/5P1N/8/8/8/8/K5Q1 w - - 0 1");
+  const auto key = board.position_key;
+  const chess::EvaluatorFn evaluate =
+      [](const chess::Board&, chess::NnueAdapter*) { return 0; };
+  std::uint64_t nodes = 0;
+  EXPECT_EQ(chess::quiescence(board, -chess::INF, chess::INF, board.side_to_move,
+                              evaluate, nullptr, nodes), chess::MATE_VALUE - 3);
+  EXPECT_EQ(board.position_key, key);
+}
+
+TEST(SearchPruning, MateDistanceKeepsAnImprovingMateInsideTheWindow) {
+  using namespace chess;
+  using search_detail::mate_distance_cutoff;
+  for (const int ply : {1, 7, 99}) {
+    const int winning = MATE_VALUE - ply - 1;
+    const int losing = -MATE_VALUE + ply;
+    EXPECT_EQ(mate_distance_cutoff(winning, INF, ply), winning);
+    EXPECT_EQ(mate_distance_cutoff(-INF, losing, ply), losing);
+    EXPECT_FALSE(mate_distance_cutoff(winning - 1, INF, ply));
+    EXPECT_FALSE(mate_distance_cutoff(-INF, losing + 1, ply));
+    EXPECT_FALSE(mate_distance_cutoff(-1, 0, ply));
+  }
 }

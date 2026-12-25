@@ -1,0 +1,61 @@
+--- search.cpp
++++ search.cpp
+@@ -105,6 +105,7 @@
+   MoveOrderingTables ordering;
+   NnueAdapter* nnue_adapter = nullptr;
+   TimeManager* time_manager = nullptr;
++  SearchResult* candidate = nullptr;
+   std::uint64_t root_best_nodes = 0;
+   std::unique_ptr<RootOrdering> root_order;
+   bool root_lmr = false;
+@@ -1515,6 +1516,11 @@
+         pv.insert(pv.end(), continuation.begin(), continuation.end());
+         best.pv_length = static_cast<int>(pv.size());
+       }
++      // Save only a completed root child strictly inside the current window.
++      if (ply_from_root == 0 && scratch.candidate && !split_raw &&
++          is_pv && score_value > alpha && score_value < beta) {
++        *scratch.candidate = best;
++      }
+       if (!scratch.cutoff_history) {
+         update_history(scratch, current_move, depth, true);
+         record_counter(scratch, parent_move, current_move);
+@@ -2003,6 +2009,7 @@
+   const auto& sparams = search_params();
+   std::uint64_t nodes = 0;
+   int aspiration_window = sparams.aspiration_window_initial;
++  SearchResult candidate{};
+   SearchResult last_completed_result{};
+   SearchResult result{};
+ 
+@@ -2076,6 +2083,10 @@
+                            (iteration_fail_low || iteration_fail_high);
+         ++attempts;
+         const bool is_pv = true;
++        candidate = {};
++        scratch.candidate = !multi_pv && !static_excluded_count &&
++                            !scratch.root_lmr && current_depth >= 3
++                                ? &candidate : nullptr;
+         scratch.root_best_nodes = 0;
+         const auto probe_start = nodes;
+         // The root driver and its callbacks use White-relative scores.
+@@ -2100,6 +2111,19 @@
+         result.searched_depth = current_depth;
+         result.selective_depth = scratch.max_ply - start_ply;
+         if (result.aborted) {
++          if (candidate.best_move.moving_pc != OccupancyType::empty &&
++              last_completed_result.best_move.moving_pc != OccupancyType::empty &&
++              !is_mate_score(last_completed_score) &&
++              trace_move(candidate.best_move) != trace_move(last_completed_result.best_move)) {
++            if (std::getenv("SKAKS_TRACE_SAVE")) {
++              std::cerr << "[save] " << current_depth << ' '
++                        << trace_move(last_completed_result.best_move) << ' '
++                        << trace_move(candidate.best_move) << '\n';
++            }
++            candidate.score = orient_score(stm, candidate.score);
++            candidate.searched_depth = last_completed_depth;
++            last_completed_result = candidate;
++          }
+           abort_requested.store(true, std::memory_order_relaxed);
+           break;
+         }

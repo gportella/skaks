@@ -1,0 +1,78 @@
+--- a/drive.cpp
++++ b/drive.cpp
+@@ -102,6 +102,10 @@
+ 
+ struct SearchScratch {
+   Trial trial;
++  int quiet_mode = [] {
++    const char* value = std::getenv("SKAKS_QUIET_MODE");
++    return value ? std::atoi(value) : 0;
++  }();
+   bool protect_pv = experiment_enabled("SKAKS_TT_PV", true);
+   bool cutoff_only = experiment_enabled("SKAKS_TT_CUTOFF_ONLY", true);
+   bool stable_retry = experiment_enabled("SKAKS_STABLE_RETRY", true);
+@@ -1443,6 +1447,7 @@
+ 
+   const bool parent_in_check = in_check;
+   int moves_tried = 0;
++  int searched_quiets = 0;
+ 
+   const std::optional<int> current_eval =
+       static_eval_ready && !in_check ? std::optional<int>{static_eval_corrected}
+@@ -1590,6 +1595,15 @@
+       }
+     };
+     const int move_number = moves_tried + 1;
++    // Run this only when we would otherwise discard a quiet move.
++    auto protect_quiet = [&] {
++      if ((scratch.quiet_mode & 4) && parent_move &&
++          scratch.ordering.continuation_score(*parent_move, move) >= 9 &&
++          scratch.ordering.history_score(move) >= 16) {
++        return true;
++      }
++      return (scratch.quiet_mode & 1) && search_detail::gives_check(board, move);
++    };
+     int child_depth_lmp = depth - 1;
+     // LATE MOVE PRUNING, avoid searching very late quiet moves
+     // except in PV nodes or when in check
+@@ -1609,7 +1623,12 @@
+       if (history_score > 10000) {
+         limit += 2;
+       }
+-      if (!is_killer && !is_counter && move_number > limit) {
++      const int rank = (scratch.quiet_mode & 2) ? searched_quiets + 1 : move_number;
++      if (scratch.quiet_mode & 8) {
++        limit += is_improving ? 2 : -1;
++        if (history_score >= 64) ++limit;
++      }
++      if (!is_killer && !is_counter && rank > limit && !protect_quiet()) {
+         if (search_stats_enabled()) {
+           search_stats().lmp_prunes.fetch_add(1, std::memory_order_relaxed);
+         }
+@@ -1650,7 +1669,8 @@
+     }
+     // futility pruning for quiet moves in non-PV nodes
+     // conditions for futility pruning
+-    if ((!scratch.trial.first || moves_tried > 0) &&
++    const int prior = (scratch.quiet_mode & 2) ? searched_quiets : moves_tried;
++    if ((!scratch.trial.first || prior > 0) &&
+         !is_pv && quiet_like && child_depth_lmp <= 3 && child_depth_lmp >= 0 &&
+         !parent_in_check) {
+       ensure_static_eval();
+@@ -1658,7 +1678,7 @@
+           search_params()
+               .futility_margins[static_cast<std::size_t>(child_depth_lmp)];
+       const int extra = depth == 1 ? scratch.trial.quiet : 0;
+-      if (static_eval_corrected + margin + extra <= alpha) {
++      if (static_eval_corrected + margin + extra <= alpha && !protect_quiet()) {
+         if (search_stats_enabled()) {
+           search_stats().futility_prunes.fetch_add(1, std::memory_order_relaxed);
+         }
+@@ -1668,6 +1688,7 @@
+     }
+ 
+     moves_tried = move_number;
++    searched_quiets += quiet_like;
+ 
+     move_ctx.move_number = move_number;
+     move_ctx.alpha = alpha;

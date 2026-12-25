@@ -1,0 +1,11 @@
+--- search.cpp
++++ search.cpp
+@@ -1626,6 +1626,8 @@
+         }
+       }
+       // SEE cannot account for forced replies to checks.
++      // Admit the first equal exchange after a failed lead move.
++      if (moves_tried == 1 && see == 0) see_threshold = 0;
+       if (see < see_threshold &&
+           !(scratch.protect_forcing_captures &&
+             search_detail::forcing_capture(board, move))) {

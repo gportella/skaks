@@ -1,0 +1,37 @@
+--- a/src/search.cpp
++++ b/src/search.cpp
+@@ -543,13 +543,24 @@
+   }
+ 
+   if (need_full_search) {
++    // Spend verification depth in proportion to the reduced fail-high.
++    // Always retain a full-depth wide PV search and avoid mate windows.
++    int verify_depth = search_depth;
++    if (reduction > 0 && ctx.ply_from_root > 0 && mate_safe_window &&
++        !is_mate_score(child.score) && child.score > ctx.alpha) {
++      const int margin = child.score - ctx.alpha;
++      if (margin > 80 + 4 * search_depth && search_depth >= 3)
++        ++verify_depth;
++      else if (reduction >= 2 && margin <= 12 && !ctx.is_pv)
++        --verify_depth;
++    }
+     const bool is_first_move = (move_number == 1);
+     const bool use_pvs = ctx.allow_pvs && ctx.is_pv && !is_first_move &&
+                          ctx.ply_from_root > 0 && mate_safe_window &&
+                          ctx.beta - ctx.alpha > 1;
+ 
+     if (use_pvs) {
+-      child = run_search(search_depth, ctx.alpha, scout_beta, false, true);
++      child = run_search(verify_depth, ctx.alpha, scout_beta, false, true);
+       if (child.aborted) {
+         undo_move(board, undo);
+         scratch.nnue_adapter->pop_move();
+@@ -586,7 +597,7 @@
+       const bool root_full_window =
+           ctx.is_pv && ctx.ply_from_root == 0 && ctx.beta - ctx.alpha > 1;
+       const bool child_pv = ctx.is_pv && (is_first_move || root_full_window);
+-      child = run_search(search_depth, ctx.alpha, ctx.beta, child_pv,
++      child = run_search(verify_depth, ctx.alpha, ctx.beta, child_pv,
+                          !root_full_window && reduction == 0 &&
+                              (!is_first_move || !ctx.is_cut_node));
+       if (child.aborted) {

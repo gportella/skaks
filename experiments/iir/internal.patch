@@ -1,0 +1,12 @@
+--- search.cpp
++++ search.cpp
+@@ -1051,7 +1051,8 @@
+     return leaf;
+   }
+ 
+-  if (!restricted_search && !has_cached_move && (is_pv || is_cut_node) && depth >= 4) {
++  if (ply_from_root > 0 && !restricted_search && !has_cached_move &&
++      (is_pv || is_cut_node) && depth >= 4) {
+     --depth;
+   }
+ 

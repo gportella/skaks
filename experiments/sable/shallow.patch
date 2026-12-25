@@ -1,0 +1,27 @@
+--- a/src/search.cpp
++++ b/src/search.cpp
+@@ -1278,6 +1278,24 @@
+     draw.outcome = SearchResult::Outcome::DrawByStalemate;
+     draw.pv_length = 0;
+     return draw;
++  }
++
++  // Shallow reverse futility. At this point the picker has established
++  // mobility and razoring has already requested the corrected static score.
++  if (!restricted_search && !is_pv && !in_check && depth <= 2 &&
++      beta == alpha + 1 && !is_mate_score(beta) && !is_mate_score(alpha)) {
++    const bool improving = ancestors.grandparent &&
++                           static_eval_corrected > *ancestors.grandparent;
++    const int margin = 80 * depth + (improving ? -32 : 16);
++    const int surplus = static_eval_corrected - beta;
++    if (surplus >= margin && !is_mate_score(static_eval_corrected)) {
++      if (search_stats_enabled())
++        search_stats().rfp_cutoffs.fetch_add(1, std::memory_order_relaxed);
++      SearchResult bound{};
++      bound.score = beta + surplus / 2;
++      bound.outcome = SearchResult::Outcome::InProgress;
++      return bound;
++    }
+   }
+ 
+   /**

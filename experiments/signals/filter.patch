@@ -1,0 +1,27 @@
+--- search.cpp
++++ search.cpp
+@@ -254,7 +254,7 @@
+   const std::size_t side = to_index(stm);
+   const std::size_t pidx = corr_index(pkey);
+   const std::size_t nidx = corr_index(npkey);
+-  const int delta = std::clamp(diff * depth / 4, -kCorrectionUpdateClamp,
++  const int delta = std::clamp(diff * depth / 16, -kCorrectionUpdateClamp,
+                                kCorrectionUpdateClamp);
+   scratch.corr->pawn_corr[side][pidx] =
+       std::clamp(scratch.corr->pawn_corr[side][pidx] + delta, -kCorrectionClamp,
+@@ -1824,8 +1824,13 @@
+     return best;
+   }
+ 
+-  if (!restricted_search && static_eval_ready && depth > 0 &&
+-      best.best_move.moving_pc != OccupancyType::empty) {
++  // Learn from quiet positions only. Bounds must prove the direction of
++  // the error before changing the evaluation for related positions.
++  if (!restricted_search && static_eval_ready && !in_check && depth > 0 &&
++      best.best_move.moving_pc != OccupancyType::empty &&
++      is_quiet_move(best.best_move) && !is_mate_score(best.score) &&
++      (best.score > alpha_base || best.score < static_eval_corrected) &&
++      (best.score < beta_base || best.score > static_eval_corrected)) {
+     const int normalized_best = normalize_mate_score(best.score, ply);
+     const int diff = orient_score(stm, normalized_best - static_eval_corrected);
+     ensure_corr_keys();

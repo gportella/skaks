@@ -1,6 +1,6 @@
 # Parallel search experiments
 
-The default engine reuses worker threads, NNUE storage and a shared transposition table. The coordinator splits later moves among helpers. Search-specific correction history is cleared between positions. A search drains pending work before its evaluator and clock go out of scope.
+The default engine reuses worker threads, NNUE storage and a shared transposition table. The coordinator splits later moves among helpers. Each worker retains evaluation corrections between positions. A new game clears all correction tables. Replacing the worker pool also starts fresh tables. A search drains pending work before its evaluator and clock go out of scope.
 
 The experimental patch gives each worker the full root position. Helpers stagger which iterative depths they search and share a transposition table. Only the coordinator controls the clock and reports the final move. The prototype still uses the task queue and does not add helper node counts to UCI output. Compare the designs at the same wall time.
 
@@ -55,3 +55,9 @@ Fastchess played the persistent pool against cfc580b at 0.5 seconds plus 5 ms, 1
 The independent-search prototype then played the persistent pool under the same conditions with 96 new pairs, seed 726341. It scored 77 wins, 57 losses and 58 draws (55.21%). All 192 games ended normally. The SPRT finished inconclusive at LLR +1.25. Independent search remains an experiment.
 
 The two eight-thread replays disagreed on 40 of 130 positions. Rechecking each proposed move with a separate 10,000-node search raised reference agreement from 85 to 86, gaining six positions and losing five. Spending 50,000 nodes per child reduced agreement to 81. Both budgets repeated three original moves. A blanket second search on every disagreement showed little benefit for its cost.
+
+### Follow-up under load
+
+A repeat with seed 840327, a 160-pair cap and the same match settings crossed the lower SPRT boundary after 66 pairs. Independent search scored 34 wins, 65 losses and 33 draws (38.26%, LLR −2.95). Removing the pair containing its time loss leaves 34 wins, 63 losses and 33 draws (38.85%). The machine also ran compilation and [single-thread search experiments](../search_lab/README.md) during this match. The result rejects the +20 Elo hypothesis under these conditions. The change in load makes the two matches difficult to compare directly.
+
+After the other experiments stopped, a fixed-length replay of those 66 pairs gave independent search 55 wins, 46 losses and 31 draws (53.41%, estimated +24 ±50 Elo). Both PGNs were checked for identical first 16 plies and color assignments in every game. Three games recorded unusually long elapsed times and ended on time, two losses for independent and one for the pool. Excluding all three affected opening pairs gives 53.57% over 126 games. The replay reused the openings selected by the stopped match. It cannot isolate the effect of machine load or establish a strength gain. Keep the persistent pool as the default.

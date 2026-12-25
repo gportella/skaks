@@ -1,0 +1,68 @@
+--- search.cpp
++++ search.cpp
+@@ -284,39 +284,7 @@
+                      std::uint64_t& nodes, const Move* parent_move,
+                      const Move* excluded_move, const uint32_t* excluded_root_moves,
+                      std::size_t excluded_root_count, AncestorEvaluations ancestors);
+-
+-/**
+- * @brief Shallow internal iterative deepening (IID) search.
+- *
+- * Used to seed move ordering when no TT move is available. The search is
+- * intentionally shallow and uses a full window to discover a plausible
+- * principal move without skewing bounds.
+- */
+-bool run_internal_iterative_deepening(Board& board, SideToMove stm, int depth,
+-                                      const EvaluatorFn& evaluator,
+-                                      SearchScratch& scratch, int ply,
+-                                      int repetition_start, int ply_from_root,
+-                                      std::uint64_t& nodes, Move& out_move,
+-                                      AncestorEvaluations ancestors) {
+-  if (depth < 3) {
+-    return false;
+-  }
+ 
+-  const int iid_depth = std::max(1, depth - 2);
+-  SearchResult iid =
+-      negamax(board, iid_depth, -INF, INF, stm, evaluator, scratch, ply,
+-              repetition_start, ply_from_root, false, false, nodes, nullptr,
+-              nullptr, nullptr, 0, ancestors);
+-  if (iid.aborted) {
+-    return false;
+-  }
+-  if (iid.best_move.moving_pc == OccupancyType::empty) {
+-    return false;
+-  }
+-  out_move = iid.best_move;
+-  return true;
+-}
+-
+ inline SearchResult make_aborted_result() {
+   SearchResult aborted{};
+   aborted.aborted = true;
+@@ -1081,23 +1049,10 @@
+     leaf.outcome = SearchResult::Outcome::InProgress;
+     leaf.pv_length = 0;
+     return leaf;
+-  }
+-
+-  // IID: if no TT move is available at PV nodes, run a shallow search to
+-  // seed move ordering with a likely principal move.
+-  if (!restricted_search && !has_cached_move && is_pv) {
+-    Move iid_move{};
+-    if (run_internal_iterative_deepening(board, stm, depth, evaluator, scratch,
+-                                         ply, repetition_start, ply_from_root,
+-                                         nodes, iid_move, ancestors)) {
+-      has_cached_move = true;
+-      cached_move = iid_move;
+-    }
+   }
+ 
+-  // IIR: if move ordering is still weak at PV nodes, reduce depth by 1.
+-  if (!restricted_search && !has_cached_move && is_pv && depth >= 2) {
+-    depth -= 1;
++  if (!restricted_search && !has_cached_move && (is_pv || is_cut_node) && depth >= 4) {
++    --depth;
+   }
+ 
+   const bool in_check = scratch.nnue_adapter->in_check(board, stm);

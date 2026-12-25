@@ -1,0 +1,66 @@
+--- guard.cpp
++++ guard.cpp
+@@ -1603,19 +1603,8 @@
+           is_mate_score(beta) || !scratch.probe.pick(reason, board.position_key,
+               nodes, trace_move(move), depth, ply_from_root, move_number, alpha,
+               scratch.ordering.history_score(move), is_improving, is_cut_node,
+-              is_capture, 0, 0, 0, see_value, search_detail::gives_check(board, move))) return;
+-      auto verify = move_ctx;
+-      verify.alpha = alpha;
+-      verify.beta = alpha + 1;
+-      verify.move_number = move_number;
+-      verify.tt_move = (tt_code != 0 && move_code == tt_code);
+-      verify.tt_extension = verify.tt_move ? tt_extension : 0;
+-      verify.tt_negative_extension = verify.tt_move ? tt_negative_extension : 0;
+-      verify.root_reduction = 0;
+-      verify.verify_only = true;
+-      const auto before = nodes;
+-      auto check = evaluate_move(board, move, verify, scratch, nodes, evaluator);
+-      scratch.probe.result(check.score, nodes - before, check.aborted);
++              is_capture, 0, 0, 0, see_value, search_detail::gives_check(board, move))) return false;
++      return true;
+     };
+     int child_depth_lmp = depth - 1;
+     // LATE MOVE PRUNING, avoid searching very late quiet moves
+@@ -1640,9 +1629,10 @@
+         if (search_stats_enabled()) {
+           search_stats().lmp_prunes.fetch_add(1, std::memory_order_relaxed);
+         }
+-        verify_skip("lmp");
+-        trace_skip("lmp");
+-        continue;
++        if (!verify_skip("lmp")) {
++          trace_skip("lmp");
++          continue;
++        }
+       }
+     }
+     // Establish a score before pruning captures. The shallow SEE threshold
+@@ -1672,9 +1662,10 @@
+                          &move, index);
+           }
+         }
+-        verify_skip("see", see);
+-        trace_skip("see");
+-        continue;
++        if (!verify_skip("see", see)) {
++          trace_skip("see");
++          continue;
++        }
+       }
+     }
+     // futility pruning for quiet moves in non-PV nodes
+@@ -1690,9 +1681,10 @@
+         if (search_stats_enabled()) {
+           search_stats().futility_prunes.fetch_add(1, std::memory_order_relaxed);
+         }
+-        verify_skip("futility");
+-        trace_skip("futility");
+-        continue;
++        if (!verify_skip("futility")) {
++          trace_skip("futility");
++          continue;
++        }
+       }
+     }
+ 

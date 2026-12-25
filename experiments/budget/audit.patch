@@ -1,0 +1,77 @@
+--- search.cpp
++++ search.cpp
+@@ -80,6 +80,10 @@
+ };
+ 
+ struct SearchScratch {
++  bool skip_iid = experiment_enabled("SKAKS_SKIP_IID");
++  bool first_scout = experiment_enabled("SKAKS_EARLY_SCOUT");
++  bool prune_last = experiment_enabled("SKAKS_PRUNE_LAST");
++  std::uint64_t iid_work = 0, handoffs = 0, tail_work = 0, full_roots = 0;
+   bool protect_pv = experiment_enabled("SKAKS_TT_PV", true);
+   bool cutoff_only = experiment_enabled("SKAKS_TT_CUTOFF_ONLY", true);
+   bool stable_retry = experiment_enabled("SKAKS_STABLE_RETRY", true);
+@@ -303,10 +307,13 @@
+   }
+ 
+   const int iid_depth = std::max(1, depth - 2);
++  if (scratch.skip_iid) return false;
++  const auto before = nodes;
+   SearchResult iid =
+       negamax(board, iid_depth, -INF, INF, stm, evaluator, scratch, ply,
+               repetition_start, ply_from_root, false, false, nodes, nullptr,
+               nullptr, nullptr, 0, ancestors);
++  scratch.iid_work += nodes - before;
+   if (iid.aborted) {
+     return false;
+   }
+@@ -558,7 +565,7 @@
+   if (need_full_search) {
+     const bool is_first_move = (move_number == 1);
+     const bool use_pvs = ctx.allow_pvs && ctx.is_pv && !is_first_move &&
+-                         ctx.ply_from_root > 0 && mate_safe_window &&
++                         (ctx.ply_from_root > 0 || scratch.first_scout) && mate_safe_window &&
+                          ctx.beta - ctx.alpha > 1;
+ 
+     if (use_pvs) {
+@@ -1069,6 +1076,7 @@
+   // Quiescence checks king safety itself. Skip IID and extension setup at
+   // the horizon, but keep the normal move loop for excluded moves.
+   if (depth == 0 && !restricted_search) {
++    ++scratch.handoffs;
+ 
+     const auto qs_raw = search_quiescence(board, alpha, beta, stm, evaluator,
+                                           scratch, nodes, tt, ply, is_pv,
+@@ -1584,6 +1592,12 @@
+       }
+     };
+     const int move_number = moves_tried + 1;
++    const bool tail = depth == 1 && !is_pv && !restricted_search &&
++        !in_check && quiet_like && move_number > 5 && move_code != tt_code &&
++        move_code != counter_code && alpha > -MATE_BOUND && beta < MATE_BOUND &&
++        scratch.ordering.history_score(move) <= 0 &&
++        !search_detail::gives_check(board, move);
++    if (tail && scratch.prune_last) continue;
+     int child_depth_lmp = depth - 1;
+     // LATE MOVE PRUNING, avoid searching very late quiet moves
+     // except in PV nodes or when in check
+@@ -1735,6 +1749,9 @@
+       return eval.child;
+     }
+ 
++    if (tail) scratch.tail_work += nodes - nodes_before_move;
++    if (ply_from_root == 0 && move_number > 1)
++      scratch.full_roots += nodes - nodes_before_move;
+     const bool cutoff_now = apply_result(move, eval.child, eval.score,
+                                          nodes - nodes_before_move);
+ 
+@@ -2354,6 +2371,9 @@
+     const auto null_attempts =
+         stats.null_move_attempts.load(std::memory_order_relaxed);
+     std::cerr << "[search-stats] q_nodes=" << q_nodes
++              << " handoffs=" << scratch.handoffs << " iid_work=" << scratch.iid_work
++              << " late_root_work=" << scratch.full_roots
++              << " tail_work=" << scratch.tail_work
+               << " move_cutoffs=" << stats.move_cutoffs.load(std::memory_order_relaxed)
+               << " first_cutoffs=" << stats.first_cutoffs.load(std::memory_order_relaxed)
+               << " tt_moves_searched=" << stats.tt_moves_searched.load(std::memory_order_relaxed)

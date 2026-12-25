@@ -1,0 +1,51 @@
+--- transposition_table.cpp
++++ transposition_table.cpp
+@@ -1,3 +1,4 @@
++#include <cstdio>
+ #include "chess/transposition_table.hpp"
+ 
+ #include "chess/score.hpp"
+@@ -10,6 +11,14 @@
+ namespace chess {
+ 
+ namespace {
++
++// Serial UCI replay only. One aggregate across all games in a process.
++struct Pressure {
++  unsigned long long stores = 0, same = 0, full = 0, evictions = 0;
++  ~Pressure() {
++    std::fprintf(stderr, "pressure %llu %llu %llu %llu\n", stores, same, full, evictions);
++  }
++} pressure;
+ 
+ // Layout from low to high: move (29), bound (2), biased score (21),
+ // depth + 1 (12). Zero depth field denotes an unused slot.
+@@ -112,6 +121,8 @@
+                                TranspositionFlag flag, const Move& move,
+                                int ply) {
+   auto& cluster = clusters_[index(key)];
++  ++pressure.stores;
++  bool matched = false;
+   Slot* replacement = nullptr;
+   int lowest_depth = std::numeric_limits<int>::max();
+ 
+@@ -120,6 +131,7 @@
+     const auto data = slot.payload.load(std::memory_order_relaxed);
+     const int old_depth = slot_depth(data);
+     if (data && (signature ^ data) == key) {
++      matched = true;
+       replacement = &slot;
+       lowest_depth = old_depth;
+       break;
+@@ -131,7 +143,11 @@
+   }
+ 
+   if (!replacement || lowest_depth > depth) {
++    ++(matched ? pressure.same : pressure.full);
+     return;
++  }
++  if (!matched && lowest_depth >= 0) {
++    ++pressure.evictions;
+   }
+   const int normalized = normalize_mate_score(score, ply);
+   const auto data = pack_entry(move, depth, encode_score(normalized, ply), flag);

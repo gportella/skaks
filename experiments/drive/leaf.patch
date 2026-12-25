@@ -1,0 +1,35 @@
+--- a/src/search.cpp
++++ b/src/search.cpp
+@@ -80,6 +80,8 @@
+ };
+ 
+ struct SearchScratch {
++  bool unique_leaf = experiment_enabled("SKAKS_UNIQUE_LEAF", false);
++  bool double_singular = experiment_enabled("SKAKS_DOUBLE_SINGULAR", false);
+   bool protect_pv = experiment_enabled("SKAKS_TT_PV", true);
+   bool cutoff_only = experiment_enabled("SKAKS_TT_CUTOFF_ONLY", true);
+   bool stable_retry = experiment_enabled("SKAKS_STABLE_RETRY", true);
+@@ -1050,6 +1052,10 @@
+   // Quiescence checks king safety itself. Skip IID and extension setup at
+   // the horizon, but keep the normal move loop for excluded moves.
+   if (depth == 0 && !restricted_search) {
++    // Diagnostic only. Quiescence immediately counts this same position.
++    if (scratch.unique_leaf) {
++      --nodes;
++    }
+ 
+     const auto qs_raw = search_quiescence(board, alpha, beta, stm, evaluator,
+                                           scratch, nodes, tt, ply, is_pv,
+@@ -1100,7 +1106,11 @@
+     }
+     const int singular_score = normalize_mate_score(singular.score, ply);
+     if (singular_score < threshold) {
+-      tt_extension = 1;
++      // Bound the extra ply to strong recent TT evidence near the root.
++      const bool decisive = scratch.double_singular && depth >= 9 &&
++          cached_entry.depth >= depth - 3 && ply_from_root <= 5 &&
++          !is_mate_score(tt_score) && singular_score < threshold - 80;
++      tt_extension = decisive ? 2 : 1;
+     } else if (singular_score >= beta) {
+       SearchResult cutoff{};
+       cutoff.score = singular_score;

@@ -1,0 +1,116 @@
+--- search.cpp
++++ search.cpp
+@@ -22,6 +22,7 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include "probe.hpp"
+ #include <atomic>
+ #include <chrono>
+ #include <cmath>
+@@ -80,6 +81,7 @@
+ };
+ 
+ struct SearchScratch {
++  DecisionProbe probe;
+   bool protect_pv = experiment_enabled("SKAKS_TT_PV", true);
+   bool cutoff_only = experiment_enabled("SKAKS_TT_CUTOFF_ONLY", true);
+   bool stable_retry = experiment_enabled("SKAKS_STABLE_RETRY", true);
+@@ -362,6 +364,7 @@
+   int ply_from_root = 0;
+   int repetition_start = 0;
+   bool allow_pvs = true;
++  bool verify_only = false;
+   int root_reduction = 0;
+   const Move* parent_move = nullptr;
+   AncestorEvaluations child_ancestors;
+@@ -503,6 +506,7 @@
+     reduction = 1;
+   }
+ 
++  if (ctx.verify_only) reduction = 0;
+   const int search_depth = std::max(0, child_depth);
+   const bool mate_safe_window =
+       ctx.alpha > -MATE_BOUND && ctx.beta < MATE_BOUND;
+@@ -527,6 +531,7 @@
+   bool need_full_search = true;
+   auto& child = output.child;
+   if (reduction > 0) {
++    const auto probe_begin = nodes;
+     const int reduced_depth = std::max(0, search_depth - reduction);
+     child = run_search(reduced_depth, ctx.alpha,
+                        mate_safe_window ? scout_beta : ctx.beta, false, true);
+@@ -545,6 +550,15 @@
+                            is_mate_score(ctx.alpha) || is_mate_score(ctx.beta);
+     need_full_search =
+         child.score > ctx.alpha || (mate_band && child.score >= ctx.alpha);
++    if (!need_full_search && mate_safe_window && !scratch.probe.done &&
++        scratch.probe.pick("reduce", board.position_key, nodes, trace_move(move),
++            ctx.depth, ctx.ply_from_root, move_number, ctx.alpha, history_score,
++            ctx.is_improving, ctx.is_cut_node, is_capture, reduction,
++            nodes - probe_begin, child.score, 0, in_check_after_move)) {
++      const auto before = nodes;
++      const auto check = run_search(search_depth, ctx.alpha, scout_beta, false, true);
++      scratch.probe.result(check.score, nodes - before, check.aborted);
++    }
+     if (search_stats_enabled()) {
+       auto& stats = search_stats();
+       auto& lmr = ctx.is_cut_node ? stats.cut_node_lmr : stats.other_lmr;
+@@ -1584,6 +1598,25 @@
+       }
+     };
+     const int move_number = moves_tried + 1;
++    auto verify_skip = [&](const char* reason, int see_value = 0) {
++      if (scratch.probe.done || restricted_search || is_mate_score(alpha) ||
++          is_mate_score(beta) || !scratch.probe.pick(reason, board.position_key,
++              nodes, trace_move(move), depth, ply_from_root, move_number, alpha,
++              scratch.ordering.history_score(move), is_improving, is_cut_node,
++              is_capture, 0, 0, 0, see_value, search_detail::gives_check(board, move))) return;
++      auto verify = move_ctx;
++      verify.alpha = alpha;
++      verify.beta = alpha + 1;
++      verify.move_number = move_number;
++      verify.tt_move = (tt_code != 0 && move_code == tt_code);
++      verify.tt_extension = verify.tt_move ? tt_extension : 0;
++      verify.tt_negative_extension = verify.tt_move ? tt_negative_extension : 0;
++      verify.root_reduction = 0;
++      verify.verify_only = true;
++      const auto before = nodes;
++      auto check = evaluate_move(board, move, verify, scratch, nodes, evaluator);
++      scratch.probe.result(check.score, nodes - before, check.aborted);
++    };
+     int child_depth_lmp = depth - 1;
+     // LATE MOVE PRUNING, avoid searching very late quiet moves
+     // except in PV nodes or when in check
+@@ -1607,6 +1640,7 @@
+         if (search_stats_enabled()) {
+           search_stats().lmp_prunes.fetch_add(1, std::memory_order_relaxed);
+         }
++        verify_skip("lmp");
+         trace_skip("lmp");
+         continue;
+       }
+@@ -1638,6 +1672,7 @@
+                          &move, index);
+           }
+         }
++        verify_skip("see", see);
+         trace_skip("see");
+         continue;
+       }
+@@ -1655,6 +1690,7 @@
+         if (search_stats_enabled()) {
+           search_stats().futility_prunes.fetch_add(1, std::memory_order_relaxed);
+         }
++        verify_skip("futility");
+         trace_skip("futility");
+         continue;
+       }
+@@ -1906,6 +1942,7 @@
+     scratch.abort_requested = &abort_requested;
+   }
+   scratch.local_abort = nullptr;
++  scratch.probe.start();
+   scratch.thread = tls_lazy_thread;
+   if (scratch.thread) {
+     scratch.nnue_adapter = scratch.thread->nnue_adapter.get();

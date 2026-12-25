@@ -1,0 +1,29 @@
+--- moves.cpp
++++ moves.cpp
+@@ -1,3 +1,4 @@
++#include "captures.hpp"
+ #include "chess/moves.hpp"
+ 
+ #include "chess/attack_masks.hpp"
+@@ -108,7 +109,7 @@
+       if (is_capture) {
+         auto cap = static_cast<OccupancyType>(cap_raw);
+         auto pc = static_cast<OccupancyType>(move_piece(m));
+-        const int capture_score = mvv_lva_score(cap, pc);
++        const int capture_score = mvv_lva_score(cap, pc) + trial::entry(decode_move(m));
+         // A recapture can only lower this gain. Resolve the optimistic
+         // score when it competes for the next slot.
+         const auto promo = static_cast<OccupancyType>(move_promo(m));
+@@ -146,7 +147,11 @@
+   const auto move = decode_move(key.code);
+   const int see = static_exchange_eval(board_, move);
+   key.see = static_cast<int16_t>(see);
+-  const int mvv = mvv_lva_score(move.captured_pc, move.moving_pc);
++  // Recover the original bonus. A descendant may have changed the table.
++  const int gain = piece_material_magnitude(move.captured_pc) +
++      (move.promo_pc == OccupancyType::empty ? 0 :
++       piece_material_magnitude(move.promo_pc) - piece_material_magnitude(move.moving_pc));
++  const int mvv = key.score - 1'000'000 - gain * 100;
+   const int bound = key.score;
+   // Keep even exchanges ahead of ordinary quiet moves.
+   key.score = see < 0 ? 80'000 + std::min(mvv, 15'000)

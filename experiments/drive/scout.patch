@@ -1,0 +1,42 @@
+--- a/drive.cpp
++++ b/drive.cpp
+@@ -384,6 +384,7 @@
+   int ply_from_root = 0;
+   int repetition_start = 0;
+   bool allow_pvs = true;
++  bool established = false;
+   int root_reduction = 0;
+   const Move* parent_move = nullptr;
+   AncestorEvaluations child_ancestors;
+@@ -574,12 +575,21 @@
+ 
+   if (need_full_search) {
+     const bool is_first_move = (move_number == 1);
++    const int mode = scratch.trial.root;
++    const bool stable = ctx.established && !scratch.retrying &&
++                        !ctx.parent_in_check && ctx.depth >= 4;
++    const bool late_quiet = stable && move_number >= 4 && quiet_like &&
++                            !in_check_after_move && !king_move;
++    const bool root_scout = mode == 1 || mode == 4 ||
++                            ((mode == 2 || mode == 3) && late_quiet) ||
++                            (mode == 5 && stable);
+     const bool use_pvs = ctx.allow_pvs && ctx.is_pv && !is_first_move &&
+-                         (ctx.ply_from_root > 0 || scratch.trial.root) && mate_safe_window &&
++                         (ctx.ply_from_root > 0 || root_scout) && mate_safe_window &&
+                          ctx.beta - ctx.alpha > 1;
+ 
+     if (use_pvs) {
+-      child = run_search(search_depth, ctx.alpha, scout_beta, false, true);
++      const bool protect = ctx.ply_from_root == 0 && (mode == 3 || mode == 4);
++      child = run_search(search_depth, ctx.alpha, scout_beta, protect, !protect);
+       if (child.aborted) {
+         undo_move(board, undo);
+         scratch.nnue_adapter->pop_move();
+@@ -1673,6 +1683,7 @@
+     move_ctx.alpha = alpha;
+     move_ctx.beta = beta;
+     move_ctx.allow_pvs = true;
++    move_ctx.established = alpha > alpha_base && !restricted_search;
+     move_ctx.tt_move = (tt_code != 0 && move_code == tt_code);
+     move_ctx.tt_extension = move_ctx.tt_move ? tt_extension : 0;
+     move_ctx.tt_negative_extension =

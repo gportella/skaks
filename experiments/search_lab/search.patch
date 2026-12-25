@@ -1,0 +1,148 @@
+--- a/src/search.cpp
++++ b/src/search.cpp
+@@ -20,6 +20,7 @@
+ #include "chess/time_manager.hpp"
+ #include "chess/types_io.hpp"
+ 
++#include "lab.hpp"
+ #include <algorithm>
+ #include <array>
+ #include <atomic>
+@@ -490,6 +491,18 @@
+     reduction = std::clamp(tentative, 0, child_depth - 1);
+   }
+ 
++  auto risk_features = [&] {
++    return lab::features(move, move_number, history_score, ctx.depth,
++                         ctx.is_pv, ctx.is_cut_node, ctx.is_improving);
++  };
++  if (reduction > 0 && ctx.ply_from_root > 0) {
++    const auto& a = ctx.child_ancestors;
++    if ((lab::risk && lab::model(risk_features()) >= lab::model.threshold) ||
++        (lab::unstable && a.parent && a.grandparent &&
++         std::abs(*a.parent + *a.grandparent) >= 100)) {
++      --reduction;
++    }
++  }
+   const int search_depth = std::max(0, child_depth);
+   const bool mate_safe_window =
+       ctx.alpha > -MATE_BOUND && ctx.beta < MATE_BOUND;
+@@ -527,6 +540,23 @@
+       output.score = child.score;
+       output.aborted = true;
+       return output;
++    }
++    // Verify a sample of failed scouts. Use the verified result in this
++    // data collection run, which is deliberately separate from benchmarking.
++    if (lab::audit && ctx.ply_from_root > 0 && mate_safe_window &&
++        child.score <= ctx.alpha && (++lab::probes % 5 == 0)) {
++      child = run_search(search_depth, ctx.alpha, scout_beta, false, true);
++      if (!child.aborted)
++        lab::sample('R', child.score > ctx.alpha, risk_features());
++      if (child.aborted) {
++        undo_move(board, undo);
++        scratch.nnue_adapter->pop_move();
++        if (ctx.ply + 1 < MAX_PLY && scratch.history)
++          scratch.history->repetition_counts[static_cast<std::size_t>(ctx.ply + 1)] = 0;
++        output.score = child.score;
++        output.aborted = true;
++        return output;
++      }
+     }
+     const bool mate_band = is_mate_score(child.score) ||
+                            is_mate_score(ctx.alpha) || is_mate_score(ctx.beta);
+@@ -1131,6 +1161,11 @@
+   auto ensure_static_eval = [&]() {
+     if (!static_eval_ready) {
+       raw_eval = evaluator(board, scratch.nnue_adapter);
++      if (lab::collect && board.position_key % 7 == 0) {
++        lab::samples << "E " << raw_eval << ' ' << int(stm);
++        for (auto pc : board.pieces) lab::samples << char('A' + int(pc));
++        lab::samples << '\n';
++      }
+       ensure_corr_keys();
+       static_eval_corrected =
+           orient_score(stm, normalize_mate_score(raw_eval, ply) +
+@@ -1354,7 +1389,52 @@
+   const bool order_root = ply_from_root == 0 && scratch.root_order &&
+                           !restricted_search && depth >= 3;
+   bool root_ordered = false;
++  MoveList promoted;
++  bool reordered = false;
++  if (!restricted_search && depth >= 3 && (lab::oracle || lab::policy)) {
++    const auto hint = lab::hints.find(board.position_key);
++    const bool eligible = !tt_code && !in_check && !order_root;
++    if ((lab::oracle && hint != lab::hints.end() &&
++         (!lab::internal || ply_from_root > 0) && (!lab::quiet || eligible) &&
++         (!lab::cached || tt_code) && (!lab::missing || !tt_code)) ||
++        (lab::policy && eligible)) {
++      picker.copy_sorted_to(promoted);
++      int target = -1, winner = -1;
++      float highest = -1e30f;
++      for (uint16_t j = 0; j < picker.size(); ++j) {
++        const auto m = decode_move(promoted[j]);
++        if (lab::oracle && !lab::quiet) {
++          if (lab::id(m) == hint->second.second) {
++            target = 0;
++            winner = j;
++            break;
++          }
++        } else if (j < 8 && m.captured_pc == OccupancyType::empty &&
++                   m.promo_pc == OccupancyType::empty) {
++          if (target < 0) target = j;
++          if (lab::quiet) {
++            if (lab::id(m) == hint->second.second) {
++              winner = j;
++              break;
++            }
++            continue;
++          }
++          const float p = lab::model(lab::features(m, j + 1,
++              0, depth, is_pv, is_cut_node, false));
++          if (p > highest) {
++            highest = p;
++            winner = j;
++          }
++        }
++      }
++      if (winner > target && target >= 0) {
++        std::swap(promoted[size_t(target)], promoted[size_t(winner)]);
++        reordered = true;
++      }
++    }
++  }
+   auto move_at = [&](uint16_t index) {
++    if (reordered) return promoted[index];
+     if (!order_root || (index == 0 && tt_code)) {
+       return picker[index];
+     }
+@@ -1564,7 +1644,7 @@
+     // not in check and not TT move
+     if (is_capture && !is_pv && !parent_in_check &&
+         (!has_cached_move || move_code != tt_code)) {
+-      const int see = order_root ? static_exchange_eval(board, move)
++      const int see = (order_root || reordered) ? static_exchange_eval(board, move)
+                                  : picker.capture_see(i);
+       int see_threshold = search_detail::capture_floor(depth, scratch.scale_see);
+       if (depth <= 4) {
+@@ -1773,6 +1853,20 @@
+                               diff);
+   }
+ 
++  if (lab::collect && depth >= 3 && !restricted_search &&
++      best.score > alpha_base && best.best_move.moving_pc != OccupancyType::empty) {
++    const auto id = lab::id(best.best_move);
++    lab::samples << "H " << board.position_key << ' ' << depth << ' ' << id << '\n';
++    if (!tt_code && !in_check && !order_root) {
++      for (uint16_t j = 0; j < std::min<int>(8, picker.size()); ++j) {
++        const auto m = decode_move(picker[j]);
++        if (m.captured_pc == OccupancyType::empty && m.promo_pc == OccupancyType::empty)
++          lab::sample('P', lab::id(m) == id, lab::features(m, j + 1,
++              0, depth, is_pv, is_cut_node, false));
++      }
++    }
++  }
++
+   // STORE TO TRANSPOSITION TABLE THE RESULT OF THIS NODE's SEARCH
+   if (tt) {
+     const int normalized_best = normalize_mate_score(best.score, ply);

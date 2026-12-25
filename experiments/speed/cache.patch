@@ -1,0 +1,46 @@
+--- sf_nnue/stockfish18/skaks_adapter.cpp
++++ sf_nnue/stockfish18/skaks_adapter.cpp
+@@ -92,6 +92,28 @@
+   std::vector<sf::Move> moves;
+   std::unique_ptr<EvaluationState> eval;
+ 
++  // Private to this adapter. Cache only the network evaluation, never a
++  // search bound or a history correction. The full clock matters even
++  // before Stockfish starts adjusting its position key for rule 50.
++  struct CachedEval {
++    sf::Key key = 0;
++    int clock = -1;
++    int score = 0;
++  };
++  static constexpr std::size_t score_count = 1u << 14;
++  std::array<CachedEval, score_count> scores{};
++
++  int cached_score() {
++    const auto key = position.key();
++    const int clock = position.rule50_count();
++    auto& entry = scores[key & (score_count - 1)];
++    if (entry.key == key && entry.clock == clock)
++      return entry.score;
++    const auto score = eval->evaluate(position);
++    entry = {key, clock, score};
++    return score;
++  }
++
+   // Skaks permits a longer search stack than Stockfish. Refresh from the
+   // Skaks board at extreme depths while keeping the parent stack intact.
+   bool can_push() const {
+@@ -184,12 +206,12 @@
+ int evaluate_nnue_stockfish_incremental(const NnueAdapter& adapter, bool, int* complexity) {
+   if (complexity)
+     *complexity = 0;
+-  const auto& impl = *adapter.impl_;
++  auto& impl = *adapter.impl_;
+   if (!impl.board)
+     return 0;
+   if (!impl.eval || impl.moves.size() >= nnue::AccumulatorStack::MaxSize)
+     return evaluate_nnue_stockfish(*impl.board);
+-  return impl.eval->evaluate(impl.position);
++  return impl.cached_score();
+ }
+ 
+ } // namespace chess

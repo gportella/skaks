@@ -151,8 +151,9 @@ SearchResult Engine::SearchSession::run(const SearchParameters& params) {
   const int worker_count = std::max(engine.thread_count(), 1);
 
   if (worker_count <= 1) {
-    result = search_position(board, board.side_to_move, work_params, evaluator,
-                             &history, &tt, repetition_start);
+    // Keep the coordinator's NNUE storage warm even without helper threads.
+    result = engine.workers_.run(board, board.side_to_move, work_params,
+                                 evaluator, &history, &tt, repetition_start, 0);
   } else {
     std::shared_ptr<std::atomic<bool>> shared_abort_owner;
     if (!work_params.abort_flag) {
@@ -188,6 +189,7 @@ SearchResult Engine::SearchSession::run(const SearchParameters& params) {
 }
 
 void Engine::clear_history() {
+  workers_.clear_correction_history();
   history_.key_history.fill(0);
   history_.repetition_counts.fill(0);
   history_.ply_count = 0;
