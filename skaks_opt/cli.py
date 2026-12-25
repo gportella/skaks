@@ -166,7 +166,7 @@ def main():
         help=optimize_help,
         description=(
             "Use Optuna and repeated skaks --perf runs to minimize per-position "
-            "time/nodes. This sticks to search.* settings and never plays games, "
+            "time/nodes. This uses NNUE search defaults and never plays games, "
             "so it complements arena-driven optimizers."
         ),
     )
@@ -184,7 +184,7 @@ def main():
         "--trials",
         type=int,
         default=50,
-        help="Number of optimization steps (default: %(default)s)",
+        help="Trials including the baseline (default: %(default)s)",
     )
     optimize_parser.add_argument(
         "--games",
@@ -228,9 +228,16 @@ def main():
         help="Search depth for skaks --perf (default: %(default)s)",
     )
     optimize_parser.add_argument(
+        "--seed", type=int, default=None, help="Random seed for CMA-ES"
+    )
+    optimize_parser.add_argument(
+        "--engine", default="skaks", help="Path to the Skaks binary to benchmark"
+    )
+    optimize_parser.add_argument(
         "--search-nnue",
-        action="store_true",
-        help="Tune the search_nnue parameter block instead of search",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Tune NNUE search (default). Disable for a build with native evaluation.",
     )
 
     texel_parser = add_texel_subparser(subparsers)

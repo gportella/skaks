@@ -6,10 +6,9 @@ import re
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import List, Optional
+from typing import List
 
 import optuna
-import yaml
 from rich.console import Console
 
 from skaks_opt.params import DEFAULT_PARAMS, default_param_space
@@ -58,79 +57,69 @@ def _load_fens_from_pgn(
     return result
 
 
-def run_perf_with_params(params, depth, pgn, fens, *, section_key: str = "search"):
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as f:
-        from skaks_opt.yaml_utils import dump_yaml
+def run_perf_with_params(
+    params, depth, pgn, fens, *, section_key="search_nnue", engine="skaks"
+):
+    from skaks_opt.yaml_utils import dump_yaml
 
-        dump_yaml({section_key: params}, f)
-        param_path = f.name
-    stats = {}
-    if pgn and fens:
-        overall_total_nodes = 0
-        overall_total_ms = 0
-        overall_total_nps = 0
-        for fen in fens:
-            cmd = [
-                "skaks",
-                "--perf",
-                "-d",
-                str(depth),
-                "--params",
-                param_path,
-                "-f",
-                fen,
-            ]
+    if pgn and not fens:
+        raise ValueError("No positions sampled from PGN")
+    nodes = elapsed = repeats = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "params.yaml"
+        with path.open("w", encoding="utf-8") as f:
+            dump_yaml({section_key: params}, f)
+        mode = [] if section_key == "search_nnue" else ["--no-nnue"]
+        cmd = [
+            engine,
+            "--perf",
+            *mode,
+            "--threads",
+            "1",
+            "-d",
+            str(depth),
+            "--params",
+            str(path),
+        ]
+        for fen in fens or [None]:
             result = subprocess.run(
-                cmd,
+                cmd + (["-f", fen] if fen else []),
                 capture_output=True,
                 text=True,
                 timeout=PERF_TIMEOUT_SECONDS,
+                check=True,
             )
-            output = result.stdout
-            m = re.search(r"total_nodes=(\d+).*total_ms=(\d+).*total_nps=(\d+)", output)
-            if m:
-                overall_total_nodes += int(m.group(1))
-                overall_total_ms += int(m.group(2))
-                overall_total_nps += int(m.group(3))
-        stats["avg_nodes"] = overall_total_nodes / (len(fens) * 3)
-        stats["avg_ms"] = overall_total_ms / (len(fens) * 3)
-        stats["avg_nps"] = overall_total_nps / len(fens)
-    else:
-        cmd = ["skaks", "--perf", "-d", str(depth), "--params", param_path]
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=PERF_TIMEOUT_SECONDS,
-        )
-        output = result.stdout
-        m = re.search(r"avg_nodes=(\d+).*avg_ms=(\d+)", output)
-        if m:
-            stats["avg_nodes"] = int(m.group(1))
-            stats["avg_ms"] = int(m.group(2))
-        else:
-            stats["avg_nodes"] = float("inf")
-            stats["avg_ms"] = float("inf")
-        stats["avg_nps"] = 0
-    return stats
+            samples = re.findall(
+                r"iter=\d+/\d+ nodes=(\d+) elapsed_ms=(\d+)", result.stdout
+            )
+            if not samples:
+                raise RuntimeError(
+                    f"No perf iterations from {engine}: {result.stdout[-300:]}"
+                )
+            for n, ms in samples:
+                nodes += int(n)
+                elapsed += int(ms)
+                repeats += 1
+    return {
+        "avg_nodes": nodes / repeats,
+        "avg_ms": elapsed / repeats,
+        "avg_nps": nodes * 1000 / elapsed if elapsed else 0,
+    }
 
 
-def search_param_space():
-    return [spec for spec in default_param_space() if spec.name.startswith("search.")]
+def search_param_space(section_key="search_nnue"):
+    # The YAML search loader accepts scalars. Bracketed array keys are ignored.
+    return [
+        spec
+        for spec in default_param_space()
+        if spec.name.startswith(section_key + ".") and "[" not in spec.name
+    ]
 
 
-def _build_objective(
-    *,
-    pgn_path: Optional[str],
-    depth: int,
-    quiet: bool,
-    stored_fens: List[str],
-    section_key: str,
-):
+def _build_objective(*, pgn_path, depth, stored_fens, section_key, engine):
     def objective(trial: optuna.trial.Trial) -> float:
-        base_key = "search_nnue" if section_key == "search_nnue" else "search"
-        params = DEFAULT_PARAMS.get(base_key, DEFAULT_PARAMS["search"]).copy()
-        for spec in search_param_space():
+        params = {}
+        for spec in search_param_space(section_key):
             if spec.is_float:
                 val = trial.suggest_float(
                     spec.name, spec.low, spec.high, step=spec.step
@@ -139,82 +128,19 @@ def _build_objective(
                 val = trial.suggest_int(
                     spec.name, int(spec.low), int(spec.high), step=int(spec.step or 1)
                 )
-            key = spec.name.split(".", 1)[1]
-            params[key] = val
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as f:
-            from skaks_opt.yaml_utils import dump_yaml
-
-            dump_yaml({section_key: params}, f)
-            param_path = f.name
-        try:
-            if pgn_path:
-                fens = stored_fens
-                if not fens:
-                    if not quiet:
-                        print(
-                            "[ERROR] No FENs found in PGN. Check the PGN file and extraction logic."
-                        )
-                    return float("inf")
-                avg_ms_list = []
-                avg_nodes_list = []
-                for fen in fens:
-                    cmd = [
-                        "skaks",
-                        "--perf",
-                        "-d",
-                        str(depth),
-                        "--params",
-                        param_path,
-                        "-f",
-                        fen,
-                    ]
-                    result = subprocess.run(
-                        cmd,
-                        capture_output=True,
-                        text=True,
-                        timeout=PERF_TIMEOUT_SECONDS,
-                    )
-                    output = result.stdout
-                    m = re.search(
-                        r"total_nodes=(\d+).*total_ms=(\d+).*total_nps=(\d+)", output
-                    )
-                    if m:
-                        avg_nodes_list.append(int(m.group(1)) / 3)
-                        avg_ms_list.append(int(m.group(2)) / 3)
-                    else:
-                        avg_nodes_list.append(float("inf"))
-                        avg_ms_list.append(float("inf"))
-                avg_ms = sum(avg_ms_list) / len(avg_ms_list)
-                avg_nodes = sum(avg_nodes_list) / len(avg_nodes_list)
-            else:
-                cmd = ["skaks", "--perf", "-d", str(depth), "--params", param_path]
-                result = subprocess.run(
-                    cmd,
-                    capture_output=True,
-                    text=True,
-                    timeout=PERF_TIMEOUT_SECONDS,
-                )
-                output = result.stdout
-                m = re.search(r"avg_nodes=(\d+).*avg_ms=(\d+)", output)
-                if m:
-                    avg_nodes = int(m.group(1))
-                    avg_ms = int(m.group(2))
-                else:
-                    avg_nodes = float("inf")
-                    avg_ms = float("inf")
-        except Exception:
-            avg_nodes = float("inf")
-            avg_ms = float("inf")
-        noise = random.uniform(-OPTIMIZE_NOISE, OPTIMIZE_NOISE)
-        metric = avg_nodes if OPTIMIZE_METRIC == "nodes" else avg_ms
-        return metric + noise
+            params[spec.name.split(".", 1)[1]] = val
+        stats = run_perf_with_params(
+            params, depth, pgn_path, stored_fens, section_key=section_key, engine=engine
+        )
+        metric = stats["avg_nodes" if OPTIMIZE_METRIC == "nodes" else "avg_ms"]
+        return metric + random.uniform(-OPTIMIZE_NOISE, OPTIMIZE_NOISE)
 
     return objective
 
 
 def _build_callback(quiet: bool, total_trials: int, metric_label: str):
     def callback(study: optuna.Study, trial: optuna.Trial) -> None:
-        if quiet:
+        if not quiet:
             console = Console()
             end = "\r" if trial.number + 1 < total_trials else "\n"
             console.print(
@@ -229,7 +155,7 @@ def run_optimize_search(args) -> None:
     if args.quiet:
         optuna.logging.set_verbosity(optuna.logging.CRITICAL)
 
-    section_key = "search_nnue" if getattr(args, "search_nnue", False) else "search"
+    section_key = "search_nnue" if getattr(args, "search_nnue", True) else "search"
 
     if args.pgn:
         stored_fens = _load_fens_from_pgn(
@@ -242,26 +168,32 @@ def run_optimize_search(args) -> None:
     else:
         stored_fens = []
 
-    pruner = optuna.pruners.HyperbandPruner()
-    sampler = optuna.samplers.CmaEsSampler()
-    study = optuna.create_study(sampler=sampler, pruner=pruner, direction="minimize")
+    defaults = DEFAULT_PARAMS[section_key]
+    center = {
+        spec.name: defaults[spec.name.split(".", 1)[1]]
+        for spec in search_param_space(section_key)
+    }
+    sampler = optuna.samplers.CmaEsSampler(x0=center, seed=args.seed)
+    study = optuna.create_study(sampler=sampler, direction="minimize")
+    # Include the baseline in selection even if every perturbation loses.
+    study.enqueue_trial(center)
 
     print("Running baseline with default parameters...")
-    base_key = "search_nnue" if section_key == "search_nnue" else "search"
     baseline_stats = run_perf_with_params(
-        DEFAULT_PARAMS.get(base_key, DEFAULT_PARAMS["search"]),
+        defaults,
         args.depth,
         args.pgn,
         stored_fens,
         section_key=section_key,
+        engine=args.engine,
     )
 
     objective = _build_objective(
         pgn_path=args.pgn,
         depth=args.depth,
-        quiet=args.quiet,
         stored_fens=stored_fens,
         section_key=section_key,
+        engine=args.engine,
     )
     metric_label = "nodes" if OPTIMIZE_METRIC == "nodes" else "ms"
     callback = _build_callback(args.quiet, args.trials, metric_label)
@@ -281,7 +213,12 @@ def run_optimize_search(args) -> None:
     print(f"\nBest parameter set saved to: {output_path}")
     print("\n=== Optimized parameters stats ===")
     optimized_stats = run_perf_with_params(
-        search_params, args.depth, args.pgn, stored_fens, section_key=section_key
+        search_params,
+        args.depth,
+        args.pgn,
+        stored_fens,
+        section_key=section_key,
+        engine=args.engine,
     )
 
     print("\n=== Comparison ===")

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import random
 from dataclasses import dataclass, field
-from typing import Iterable, List, Optional, Sequence, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 
 @dataclass
@@ -23,26 +23,15 @@ class SPSAState:
     gamma: float = 0.101
     iteration: int = 0
     rng_seed: Optional[int] = None
-    _rng_state: int = field(default=0, init=False, repr=False)
-    _rng: Optional[random.Random] = field(default=None, init=False, repr=False)
+    _rng: random.Random = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        self._rng = random.Random(self.rng_seed)
 
     def _next_delta(self, n: int) -> List[float]:
-        if self.rng_seed is not None and self._rng_state == 0:
-            self._rng_state = int(self.rng_seed)
-        if self.rng_seed is None and self._rng is None:
-            self._rng = random.Random()
-
-        def next_rand() -> int:
-            if self.rng_seed is None:
-                return self._rng.getrandbits(31)
-            self._rng_state = (1103515245 * self._rng_state + 12345) & 0x7FFFFFFF
-            return self._rng_state
-
-        deltas: List[float] = []
-        for _ in range(n):
-            bit = next_rand() & 1
-            deltas.append(1.0 if bit == 1 else -1.0)
-        return deltas
+        # A linear congruential generator's low bit just alternates, giving
+        # even-sized parameter vectors the same direction every iteration.
+        return [1.0 if self._rng.getrandbits(1) else -1.0 for _ in range(n)]
 
     def coefficients(self) -> Tuple[float, float]:
         k = self.iteration
@@ -50,9 +39,11 @@ class SPSAState:
         c_k = self.c / (k + 1) ** self.gamma
         return a_k, c_k
 
-    def propose(self, theta: Sequence[float]) -> Tuple[List[float], List[float], List[float], float]:
+    def propose(
+        self, theta: Sequence[float]
+    ) -> Tuple[List[float], List[float], List[float], float]:
         """Return (theta_plus, theta_minus, delta, c_k)."""
-        a_k, c_k = self.coefficients()
+        _, c_k = self.coefficients()
         deltas = self._next_delta(len(theta))
         theta_plus = [t + c_k * d for t, d in zip(theta, deltas)]
         theta_minus = [t - c_k * d for t, d in zip(theta, deltas)]

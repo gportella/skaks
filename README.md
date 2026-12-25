@@ -132,6 +132,21 @@ Use the engine’s `--perf` mode for local profiling. Compare changes in paired 
 
 ![Knight](assets/images/knight.png)
 
+## Search parameter tuning
+
+The Python tuner uses the release NNUE search defaults. The first Optuna trial evaluates that baseline. Select the executable explicitly when comparing versions, since a different Skaks binary may already be on your path.
+
+```sh
+python3 -m skaks_opt optimize-search --engine build/release/src/skaks \
+  --search-nnue --seed 42 --trials 10 --depth 6 --output build/search-trial.yaml
+```
+
+This command measures search cost. Validate candidate settings in paired games before using them for play. The [SPSA pilot](experiments/signals/lmr_pilot.py) exercises four late move reduction parameters in Fastchess. It requires the opening file from the [drive experiments](experiments/drive/README.md) and a fresh output directory.
+
+```sh
+PYTHONPATH=. python3 experiments/signals/lmr_pilot.py build/lmr-pilot
+```
+
 ## Parallel search
 
 The coordinator searches the first move and can split later moves among persistent helpers. Each helper has its own NNUE state. Workers share the transposition table and finish outstanding tasks before a new search takes over.
