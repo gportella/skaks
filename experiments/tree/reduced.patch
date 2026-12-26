@@ -1,0 +1,26 @@
+--- a/src/search.cpp
++++ b/src/search.cpp
+@@ -935,7 +935,11 @@
+ 
+   // IID: if no TT move is available at PV nodes, run a shallow search to
+   // seed move ordering with a likely principal move.
+-  if (!restricted_search && !has_cached_move && is_pv) {
++  // At an interior TT miss, limit search effort until a move emerges.
++  const bool reduce_missing = tt && !restricted_search && !has_cached_move &&
++      depth >= 4 && ply_from_root > 0 && alpha > -MATE_BOUND && beta < MATE_BOUND &&
++      !scratch.nnue_adapter->in_check(board, stm);
++  if (!reduce_missing && !restricted_search && !has_cached_move && is_pv) {
+     Move iid_move{};
+     if (run_internal_iterative_deepening(board, stm, depth, evaluator, scratch,
+                                          ply, repetition_start, ply_from_root,
+@@ -946,7 +950,9 @@
+   }
+ 
+   // IIR: if move ordering is still weak at PV nodes, reduce depth by 1.
+-  if (!restricted_search && !has_cached_move && is_pv && depth >= 2) {
++  if (reduce_missing) {
++    depth -= 2;
++  } else if (!restricted_search && !has_cached_move && is_pv && depth >= 2) {
+     depth -= 1;
+   }
+ 

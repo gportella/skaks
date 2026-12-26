@@ -1,0 +1,67 @@
+--- a/src/moves.cpp
++++ b/src/moves.cpp
+@@ -46,6 +46,35 @@
+ 
+ namespace {
+ 
++
++struct RecentAttack {
++  Bitboard squares = 0;
++  int attacker = 6;
++  RecentAttack(const Board& board, const Move* parent) {
++    if (!parent || parent->moving_pc == OccupancyType::empty ||
++        parent->promo_pc != OccupancyType::empty) return;
++    attacker = (int(parent->moving_pc) - 1) % 6;
++    auto sq = parent->to;
++    const auto occupied = board.occupancy[to_index(PieceColor::Both)];
++    const auto pawn = bit_mask(sq);
++    switch (attacker) {
++      case 0:
++        squares = parent->moving_pc == OccupancyType::wP
++          ? ((pawn & NOT_FILE_A) << 7) | ((pawn & NOT_FILE_H) << 9)
++          : ((pawn & NOT_FILE_A) >> 9) | ((pawn & NOT_FILE_H) >> 7);
++        break;
++      case 1: squares = KNIGHT_ATTACKS[sq]; break;
++      case 2: squares = bishop_attacks_magic(sq, occupied); break;
++      case 3: squares = rook_attacks_magic(sq, occupied); break;
++    }
++  }
++  int bonus(uint32_t m) const {
++    if (!(squares & bit_mask(move_from(m))) || (squares & bit_mask(move_to(m)))) return 0;
++    int victim = (int(move_piece(m)) - 1) % 6;
++    return victim < 5 && victim > attacker && !(victim == 2 && attacker == 1) ? 32 : 0;
++  }
++};
++
+ int quiet_score(uint32_t m, const KillerTable* killers,
+                 const std::array<std::array<int, 64>, 64>* history_heuristic,
+                 int ply, uint32_t counter_move_code,
+@@ -77,9 +106,10 @@
+     uint32_t counter, const ContinuationHistoryTable* continuation,
+     const Move* parent) {
+   ordered_count_ = prefix;
++  const RecentAttack attack(board_, parent);
+   for (uint16_t i = move_count_; i < count; ++i) {
+     const auto score = quiet_score(moves[i], killers, history, ply, counter,
+-                                   continuation, parent);
++                                   continuation, parent) + attack.bonus(moves[i]);
+     keys_[i] = {moves[i], score, i, kNotScored};
+   }
+   move_count_ = count;
+@@ -95,6 +125,7 @@
+     const ContinuationHistoryTable* continuation_heuristic,
+     const Move* parent_move)
+     : board_(board), move_count_(move_count) {
++  const RecentAttack attack(board, parent_move);
+   for (uint16_t i = 0; i < move_count_; ++i) {
+     uint32_t m = moves[i];
+     int key = 0;
+@@ -120,7 +151,7 @@
+         key = 1'000'000 + capture_score + gain * 100;
+       } else {
+         key = quiet_score(m, killers, history_heuristic, ply, counter_move_code,
+-                          continuation_heuristic, parent_move);
++                          continuation_heuristic, parent_move) + attack.bonus(m);
+       }
+     }
+ 

@@ -41,25 +41,18 @@
 namespace chess {
 namespace {
 
-std::ofstream& uci_log_stream() {
-  static std::ofstream stream;
-  static bool initialized = false;
-  if (!initialized) {
-    initialized = true;
-    const char* path = std::getenv("SKAKS_UCI_LOG");
-    if (path == nullptr || *path == '\0') {
-      path = "/tmp/skaks-uci.log";
-    }
-    stream.open(path, std::ios::app);
-  }
-  return stream;
-}
-
 void log_uci(std::string_view direction, std::string_view payload) {
-  auto& stream = uci_log_stream();
-  if (!stream.is_open()) {
+  static auto stream = [] {
+    const char* path = std::getenv("SKAKS_UCI_LOG");
+    return path && *path ? std::ofstream(path, std::ios::app) : std::ofstream{};
+  }();
+  static const bool enabled = stream.is_open();
+  if (!enabled) {
     return;
   }
+  // The input loop and the search worker can log concurrently.
+  static std::mutex log_mutex;
+  std::lock_guard<std::mutex> lock(log_mutex);
   stream << direction << ": " << payload << '\n';
   stream.flush();
 }
@@ -855,6 +848,7 @@ void run_uci_loop(Engine& engine, int default_depth,
 
   auto search_state = std::make_shared<AsyncSearchState>();
   bool ponder_enabled = false;
+  bool fast_root_search = false;
   constexpr int kMinThreads = 1;
   constexpr int kMinHashMB = 1;
   constexpr int kMaxHashMB = 65536;
@@ -1011,6 +1005,10 @@ void run_uci_loop(Engine& engine, int default_depth,
                 << '\n';
       log_uci("out", "option name Ponder type check default false");
       std::cout << "option name Ponder type check default false" << '\n';
+      constexpr auto fast_root_option =
+          "option name Fast Root Search type check default false";
+      log_uci("out", fast_root_option);
+      std::cout << fast_root_option << '\n';
       {
         std::ostringstream threads_line;
         threads_line << "option name Threads type spin default " << thread_count
@@ -1121,6 +1119,7 @@ void run_uci_loop(Engine& engine, int default_depth,
         continue;
       }
       SearchParameters params{};
+      params.fast_root_search = fast_root_search;
       if (go_params.infinite) {
         params.depth = static_cast<int>(MAX_PLY) - 1;
       } else if (go_params.limits.use_time || go_params.limits.use_nodes) {
@@ -1185,16 +1184,17 @@ void run_uci_loop(Engine& engine, int default_depth,
           lowered_name.begin(), lowered_name.end(), lowered_name.begin(),
           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 
-      if (lowered_name == "ponder") {
+      if (lowered_name == "ponder" || lowered_name == "fast root search") {
         std::string lowered_value = value;
         std::transform(
             lowered_value.begin(), lowered_value.end(), lowered_value.begin(),
             [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        if (lowered_value == "false" || lowered_value == "0" ||
-            lowered_value == "off") {
-          ponder_enabled = false;
+        if (lowered_name == "fast root search") {
+          fast_root_search = lowered_value == "true" || lowered_value == "1" ||
+                             lowered_value == "on";
         } else {
-          ponder_enabled = true;
+          ponder_enabled = lowered_value != "false" && lowered_value != "0" &&
+                           lowered_value != "off";
         }
       } else if (lowered_name == "threads") {
         int requested = thread_count;

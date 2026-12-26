@@ -226,6 +226,44 @@ TEST(SearchRestrictedTT, ExcludedLineDoesNotPoisonUnrestrictedSearch) {
   EXPECT_EQ(result.best_move.to, preferred_move.to);
 }
 
+TEST(SearchClock, FastRootSavesTimeOnlyOnForcedClockedReplies) {
+  auto board = chess::initial_board(
+      "r1b1k2r/pp3pbp/2n3p1/2p5/1P2N3/P1P3P1/4PPBP/R1BqK2R w KQkq - 0 12");
+  uint16_t count = 0;
+  const auto moves = chess::generate_legal_moves(board, board.side_to_move, count);
+  ASSERT_EQ(count, 1);
+  chess::SearchParameters params{};
+  params.depth = 5;
+  params.fast_root_search = true;
+  const auto run = [&] {
+    const auto result = chess::search_position(
+        board, board.side_to_move, params,
+        [](const chess::Board&, chess::NnueAdapter*) { return 0; });
+    EXPECT_EQ(result.best_move.to, chess::decode_move(moves[0]).to);
+    EXPECT_EQ(result.best_move.from, chess::decode_move(moves[0]).from);
+    return result.searched_depth;
+  };
+  EXPECT_EQ(run(), 5);
+  params.limits.use_time = true;
+  params.limits.white_time_ms = 60000;
+  EXPECT_EQ(run(), 4);
+  params.limits.per_move = true;
+  EXPECT_EQ(run(), 5);
+  params.limits.per_move = false;
+  std::atomic<std::chrono::steady_clock::rep> start{0};
+  params.ponder_start = &start;
+  EXPECT_EQ(run(), 5);
+  params.ponder_start = nullptr;
+  params.limits.use_nodes = true;
+  EXPECT_EQ(run(), 5);
+  params.limits.use_nodes = false;
+  params.pv_count = 2;
+  EXPECT_EQ(run(), 5);
+  params.pv_count = 1;
+  params.fast_root_search = false;
+  EXPECT_EQ(run(), 5);
+}
+
 TEST(SearchRestrictedTT, AllExcludedMovesLeaveNoFallbackMove) {
   auto board = chess::initial_board(chess::kStartFEN);
   const auto stm = board.side_to_move;
@@ -724,6 +762,15 @@ TEST(SearchDraw, QuiescenceHonorsDrawsButMateTakesPrecedence) {
   EXPECT_EQ(score("7k/6Q1/6K1/8/8/8/8/8 b - - 100 90"), MATE_VALUE);
 }
 
+// A depth-five coordinator can finish before the OS schedules its helper.
+// Wait only in tests which explicitly require a worker observation.
+void await_helper(const std::atomic<int>& observation) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!observation.load() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::yield();
+  }
+}
+
 TEST(SearchWorkers, ReusesHelperAfterCancellationAndReplacesItOnReset) {
   using namespace chess;
   SearchWorkers workers;
@@ -738,6 +785,9 @@ TEST(SearchWorkers, ReusesHelperAfterCancellationAndReplacesItOnReset) {
     std::atomic<bool> stop{false};
     params.abort_flag = &stop;
     std::atomic<int> observed{0};
+    params.info_callback = [&](const SearchResult& info) {
+      if (info.searched_depth == 1) await_helper(observed);
+    };
     const EvaluatorFn evaluate = [&](const Board&, NnueAdapter*) {
       if (std::this_thread::get_id() != main_thread) {
         // OS thread IDs can be recycled. This token lasts for one worker.
@@ -760,11 +810,12 @@ TEST(SearchWorkers, ReusesHelperAfterCancellationAndReplacesItOnReset) {
     return observed.load();
   };
 
-  const auto first = search("7k/8/8/8/8/8/8/KR6 w - - 0 1", true);
+  // Keep the worker involved even with local seven-piece tablebases.
+  const auto first = search("7k/4ppp1/8/8/8/8/1PPP4/KR6 w - - 0 1", true);
   ASSERT_NE(first, 0);
-  EXPECT_EQ(search("kr6/8/8/8/8/8/8/7K b - - 0 1", false), first);
+  EXPECT_EQ(search("kr6/1ppp4/8/8/8/8/4PPP1/7K b - - 0 1", false), first);
   workers.reset();
-  EXPECT_GT(search("7k/8/8/8/8/8/8/KR6 w - - 0 1", false), first);
+  EXPECT_GT(search("7k/4ppp1/8/8/8/8/1PPP4/KR6 w - - 0 1", false), first);
 }
 
 TEST(SearchWorkers, CorrectionHistorySurvivesSearchUntilNewGame) {
@@ -936,6 +987,9 @@ TEST(SearchWorkers, ParallelSearchPublishesOnlyCoordinatorInfoAndRespectsNodeCap
   std::uint64_t last_nodes = 0;
   params.info_callback = [&](const SearchResult& info) {
     ASSERT_EQ(std::this_thread::get_id(), owner);
+    if (!params.limits.use_nodes && info.searched_depth == 1) {
+      await_helper(helper_evals);
+    }
     EXPECT_GE(info.nodes, last_nodes);
     last_nodes = info.nodes;
   };

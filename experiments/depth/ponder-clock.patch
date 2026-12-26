@@ -1,0 +1,189 @@
+--- a/src-tauri/src/game.rs
++++ b/src-tauri/src/game.rs
+@@ -325,11 +325,18 @@
+         &mut self,
+         uci_str: &str,
+         engine_report: Option<GameEngineReport>,
+-    ) -> Result<GameMove, Error> {
++    ) -> Result<Option<GameMove>, Error> {
+         if self.status != GameStatus::Playing {
+             return Err(Error::GameNotInProgress);
+         }
+ 
++        // Use the same timestamp for flagging and charging the move. An
++        // increment cannot revive a flag between two clock updates.
++        let elapsed = self.elapsed_ms();
++        if let Some(result) = self.check_timeout(elapsed) {
++            self.end_game(result);
++            return Ok(None);
++        }
+         let uci = UciMove::from_ascii(uci_str.as_bytes())?;
+         let mv = uci.to_move(&self.position)?;
+ 
+@@ -349,7 +356,6 @@
+         *self.position_history.entry(pos_key).or_insert(0) += 1;
+ 
+         if let Some(ref mut clock_state) = self.clock {
+-            let elapsed = clock_state.last_tick.elapsed().as_millis() as u64;
+ 
+             if self.position.turn() == Color::Black {
+                 if let Some(ref mut wt) = clock_state.white_time {
+@@ -385,7 +391,7 @@
+         self.moves.push(game_move.clone());
+         self.check_game_end();
+ 
+-        Ok(game_move)
++        Ok(Some(game_move))
+     }
+ 
+     fn apply_move_no_clock(&mut self, uci_str: &str) -> Result<GameMove, Error> {
+@@ -549,27 +555,47 @@
+         }
+     }
+ 
+-    fn check_timeout(&mut self) -> Option<GameResult> {
+-        if let Some(ref clock) = self.clock {
+-            let elapsed = clock.last_tick.elapsed().as_millis() as u64;
++    fn elapsed_ms(&self) -> u64 {
++        self.clock.as_ref().map_or(0, |c| c.last_tick.elapsed().as_millis() as u64)
++    }
+ 
+-            if self.position.turn() == Color::White {
+-                if let Some(wt) = clock.white_time {
+-                    if wt.saturating_sub(elapsed) == 0 {
+-                        return Some(GameResult::BlackWins {
+-                            reason: GameEndReason::Timeout,
+-                        });
+-                    }
+-                }
+-            } else if let Some(bt) = clock.black_time {
+-                if bt.saturating_sub(elapsed) == 0 {
+-                    return Some(GameResult::WhiteWins {
+-                        reason: GameEndReason::Timeout,
+-                    });
+-                }
++    fn check_timeout(&self, elapsed: u64) -> Option<GameResult> {
++        let clock = self.clock.as_ref()?;
++        let turn = self.position.turn();
++        let remaining = match turn {
++            Color::White => clock.white_time?,
++            Color::Black => clock.black_time?,
++        };
++        if elapsed < remaining {
++            return None;
++        }
++        // Only the player who still has time needs to be able to mate.
++        Some(if self.position.has_insufficient_material(!turn) {
++            GameResult::Draw { reason: DrawReason::InsufficientMaterial }
++        } else if turn == Color::White {
++            GameResult::BlackWins { reason: GameEndReason::Timeout }
++        } else {
++            GameResult::WhiteWins { reason: GameEndReason::Timeout }
++        })
++    }
++
++    fn apply_live_move(
++        &mut self,
++        uci: &str,
++        report: Option<GameEngineReport>,
++        app: &AppHandle,
++    ) -> Result<Option<GameMove>, Error> {
++        let mv = self.apply_move(uci, report)?;
++        if mv.is_none() {
++            if let GameStatus::Finished { result } = &self.status {
++                GameOverEvent {
++                    game_id: self.game_id.clone(),
++                    result: result.clone(),
++                    moves: self.moves.clone(),
++                }.emit(app)?;
+             }
+         }
+-        None
++        Ok(mv)
+     }
+ 
+     fn get_current_times(&self) -> (Option<u64>, Option<u64>) {
+@@ -734,7 +760,9 @@
+             return Err(Error::NotHumanTurn);
+         }
+ 
+-        let game_move = controller.apply_move(uci, None)?;
++        let Some(game_move) = controller.apply_live_move(uci, None, app)? else {
++            return Ok(controller.get_state());
++        };
+         let (white_time, black_time) = controller.get_current_times();
+ 
+         GameMoveEvent {
+@@ -1340,7 +1368,7 @@
+                         break;
+                     }
+ 
+-                    if let Some(result) = ctrl.check_timeout() {
++                    if let Some(result) = ctrl.check_timeout(ctrl.elapsed_ms()) {
+                         ctrl.end_game(result.clone());
+                         let _ = GameOverEvent { game_id: game_id.clone(), result, moves: ctrl.moves.clone() }.emit(&app);
+                         break;
+@@ -1440,7 +1468,9 @@
+                 return Ok(());
+             }
+ 
+-            let game_move = ctrl.apply_move(&book_uci, None)?;
++            let Some(game_move) = ctrl.apply_live_move(&book_uci, None, app)? else {
++                return Ok(());
++            };
+             let (white_time, black_time) = ctrl.get_current_times();
+ 
+             GameMoveEvent {
+@@ -1569,7 +1599,9 @@
+             .map(|mv| SanPlus::from_move_and_play_unchecked(&mut after, mv).to_string()),
+         ponder_hit: pending.as_ref().map(|_| hit),
+     };
+-    let game_move = ctrl.apply_move(&best_move.uci, Some(report))?;
++    let Some(game_move) = ctrl.apply_live_move(&best_move.uci, Some(report), app)? else {
++        return Ok(());
++    };
+     let (white_time, black_time) = ctrl.get_current_times();
+ 
+     GameMoveEvent {
+@@ -1689,3 +1721,41 @@
+ ) -> Result<Vec<EngineLog>, Error> {
+     state.game_manager.get_engine_logs(&game_id, &color).await
+ }
++
++#[cfg(test)]
++mod flag_tests {
++    use super::*;
++
++    fn game(fen: &str) -> GameController {
++        let player = PlayerConfig::Human { name: "test".into() };
++        let clock = TimeControl { initial_time: 1000, increment: 500 };
++        GameController::new("clock".into(), GameConfig {
++            white: player.clone(), black: player,
++            white_time_control: Some(clock.clone()), black_time_control: Some(clock),
++            initial_fen: Some(fen.into()), initial_moves: vec![], opening_book: None,
++        }).unwrap()
++    }
++
++    #[test]
++    fn onyx_bare_king_cannot_win_on_time() {
++        let mut ctrl = game("8/8/8/k3K3/8/8/8/1q6 b - - 39 177");
++        assert_eq!(ctrl.check_timeout(999), None);
++        ctrl.clock.as_mut().unwrap().black_time = Some(0);
++        assert!(ctrl.apply_move("b1a1", None).unwrap().is_none());
++        assert!(ctrl.moves.is_empty());
++        assert_eq!(ctrl.clock.unwrap().black_time, Some(0));
++        assert_eq!(ctrl.status, GameStatus::Finished {
++            result: GameResult::Draw { reason: DrawReason::InsufficientMaterial }
++        });
++    }
++
++    #[test]
++    fn timeout_depends_on_opponents_material_for_both_colors() {
++        let ctrl = game("8/8/8/k3K3/8/8/8/1q6 w - - 39 177");
++        assert_eq!(ctrl.check_timeout(1000), Some(GameResult::BlackWins { reason: GameEndReason::Timeout }));
++        let ctrl = game("8/8/8/k3K3/8/8/8/1Q6 w - - 39 177");
++        assert_eq!(ctrl.check_timeout(1000), Some(GameResult::Draw { reason: DrawReason::InsufficientMaterial }));
++        let ctrl = game("8/8/8/k3K3/8/8/8/1Q6 b - - 39 177");
++        assert_eq!(ctrl.check_timeout(1000), Some(GameResult::WhiteWins { reason: GameEndReason::Timeout }));
++    }
++}

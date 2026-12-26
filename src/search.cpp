@@ -1756,8 +1756,10 @@ SearchResult search_position(Board& board, SideToMove stm,
   }
   const bool multi_pv = params.pv_count > 1;
   if (!multi_pv && static_excluded_count == 0) {
-    scratch.quiet_scout = experiment_enabled("SKAKS_QUIET_SCOUT");
-    scratch.root_lmr = experiment_enabled("SKAKS_ROOT_LMR");
+    scratch.quiet_scout =
+        experiment_enabled("SKAKS_QUIET_SCOUT", params.fast_root_search);
+    scratch.root_lmr =
+        experiment_enabled("SKAKS_ROOT_LMR", params.fast_root_search);
     if (experiment_enabled("SKAKS_ROOT_ORDER")) {
       scratch.root_order = std::make_unique<RootOrdering>();
     }
@@ -1783,9 +1785,16 @@ SearchResult search_position(Board& board, SideToMove stm,
   // depth means remaining depth to search
   // Delay dispatch until repetition, root tablebases and legal moves have
   // been resolved. Node-limited searches always use just the coordinator.
-  LazySmpContext* pool = scratch.thread && !helper && !params.limits.use_nodes
-                             ? scratch.thread->context
-                             : nullptr;
+  // Keep a short PV for the GUI and a ponder reply, then save the clock
+  // when the rules leave us no choice. Never shorten analysis or pondering.
+  const bool forced_reply =
+      params.fast_root_search && move_count == 1 && !multi_pv &&
+      static_excluded_count == 0 && params.limits.use_time &&
+      !params.limits.per_move && !params.limits.use_nodes && !params.ponder_start;
+  const int depth_limit = forced_reply ? std::min(params.depth, 4) : params.depth;
+  const bool use_helpers =
+      scratch.thread && !helper && !params.limits.use_nodes && !forced_reply;
+  LazySmpContext* pool = use_helpers ? scratch.thread->context : nullptr;
   if (pool && pool->helpers) {
     auto worker_params = params;
     worker_params.info_callback = nullptr;
@@ -1805,7 +1814,7 @@ SearchResult search_position(Board& board, SideToMove stm,
     });
   }
   std::uint64_t published = 0;
-  for (int current_depth = 1; current_depth <= params.depth; ++current_depth) {
+  for (int current_depth = 1; current_depth <= depth_limit; ++current_depth) {
     // Stagger intermediate depths to diversify TT hints. Every worker
     // remains eligible to search the requested final depth.
     if (helper && current_depth >= 2 && current_depth < params.depth &&

@@ -37,8 +37,11 @@ Look for `bestmove` after the search. Send `quit` to exit. Use `--help` for CLI 
 | `Threads` | Search threads, including the coordinator. Use one thread for repeatable comparisons. Fixed-node searches always use one thread. |
 | `Hash` | Transposition table size in MiB. |
 | `Ponder` | Search during the opponent’s turn when the GUI sends `go ponder`. The turn clock starts on `ponderhit`. |
-| `SyzygyPath` | Directory containing local endgame tablebases. You can also set `SKAKS_SYZYGY_PATH`. |
+| `Fast Root Search` | Experimental, off by default. Use narrower windows and reduced depth on late root moves in single-line searches. See [measurements](experiments/depth/README.md). |
+| `SyzygyPath` | Directory containing local endgame tablebases. On startup, Skaks uses `SKAKS_SYZYGY_PATH` or automatically discovers the pair of directories `~/.local/share/skaks/Syzygy345WDL` and `~/.local/share/skaks/Syzygy345DTZ`. |
 | `--no-polyglot` | Disable opening book moves when benchmarking search. Use `--polyglot-book PATH` to select a book. |
+
+UCI file logging is off by default. Set `SKAKS_UCI_LOG` to a writable file path before starting Skaks to append protocol messages for debugging.
 
 To install the release binary under `~/bin`, run `cmake --install build/release --prefix "$HOME"`. For a debug build with sanitizers, use the `dev-debug` configure and build presets.
 
@@ -54,7 +57,7 @@ To install the release binary under `~/bin`, run `cmake --install build/release 
 | Selectivity | Late move reductions cover quiet moves and selected late captures. Shallow reverse futility and null-move reductions use the change in static evaluation. Quiescence checks forcing captures before discarding losing exchanges. Mate-distance pruning cuts lines that cannot improve the result. |
 | Evaluation | Incremental Stockfish 18 NNUE updates through the Skaks adapter. The adapter converts evaluation units to centipawns. Workers retain evaluation corrections across moves. They learn from quiet best moves outside check when the score or bound establishes the direction of the error. A new game clears the corrections. |
 | Draws and endings | Repetition history, insufficient material, the fifty-move rule and optional Syzygy probes. A checkmating move takes precedence over a draw claim. |
-| Clock management | Soft and hard deadlines account for time remaining and increment. Stable best moves can finish early. A falling score or changing principal variation can justify another iteration. The default bullet horizon is 20 moves unless the GUI supplies `movestogo`. |
+| Clock management | Soft and hard deadlines account for time remaining and increment. Stable best moves can finish early. A falling score or changing principal variation can justify another iteration. In sudden death with no increment, Skaks budgets for 30 more moves at 60 seconds or less and 40 at five seconds or less. An explicit `movestogo` takes precedence. |
 
 The UCI `seldepth` value tracks the deepest ply reached across iterations, retries, quiescence and collected helper results. Skaks searches at least one move before using static exchange evaluation to prune captures. When the leading moves fail to produce an expected cutoff, Skaks raises the late quiet move limit by two. The [decision audit](experiments/decisions/README.md) explains both changes and their match results. See also the [search experiments](experiments/drive/README.md), [depth study against Sable](experiments/budget/README.md) and [position suite](validation_puzzles/engine_lab/README.md).
 
@@ -68,10 +71,11 @@ CMake checks the two network files in `sf_nnue/` and downloads missing files int
 
 ## Versions
 
-The engine reports **0.23.0**. Use `git rev-parse --short HEAD` alongside the engine version when recording benchmarks.
+The engine reports **0.23.1**. Use `git rev-parse --short HEAD` alongside the engine version when recording benchmarks.
 
 | Version | Changes |
 | --- | --- |
+| 0.23.1 | [Optional Fast Root search](experiments/depth/README.md), sudden-death clock fixes, [Apple silicon NNUE speedup and repeatable benchmarks](experiments/cpuprofile/README.md). |
 | 0.23.0 | Independent-root Lazy SMP, shared transposition bounds, quiescence probe reuse, tuning parameter fixes and an optional [profile-guided build](experiments/profile/README.md). |
 | 0.22.0 | Negamax, staged move generation, cached NNUE scores, filtered correction history, revised reductions and time management, reusable search workers, selective depth reporting and clock-aware Syzygy root probing. |
 | [0.21.1](https://github.com/gportella/skaks/commit/92aa81ef802fbd4eb420345f66322d07887a2e2b) | Protected root searches and quiescence fixes. |
@@ -142,7 +146,12 @@ python3 -m pip install -e .
 skaks-opt perf-pgn --help
 ```
 
-Use the engine’s `--perf` mode for local profiling. Compare changes in paired games before drawing conclusions about strength.
+For local profiling, run `skaks --perf --perf-suite bench --depth 12 --threads 1 --no-polyglot`.
+Each iteration clears the transposition table and correction history by default.
+Add `--perf-warm-history` to retain learned corrections across iterations and
+positions as in earlier versions. The NNUE score cache can stay warm in both
+modes. Use `--perf-suite-file positions.fen` for a larger suite with one FEN
+per line. Compare changes in paired games before drawing conclusions about strength.
 
 ![Knight](assets/images/knight.png)
 

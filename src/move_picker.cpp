@@ -4,25 +4,9 @@
 #include "chess/exchange.hpp"
 #include "chess/search_stats.hpp"
 
-#include <chrono>
-
 namespace chess {
 
 namespace {
-
-template <typename Emit> uint16_t timed_generation(Emit emit) {
-  if (!search_stats_enabled() || !search_stats_print_enabled()) {
-    return emit();
-  }
-  const auto start = std::chrono::steady_clock::now();
-  const auto count = emit();
-  const auto elapsed = std::chrono::steady_clock::now() - start;
-  const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed);
-  search_stats().movegen_calls.fetch_add(1, std::memory_order_relaxed);
-  search_stats().movegen_time_ns.fetch_add(
-      static_cast<uint64_t>(ns.count()), std::memory_order_relaxed);
-  return count;
-}
 
 // Ordinary TT moves need only a geometry check and a king safety test.
 // Special moves use the generator so castling, EP and promotion rules

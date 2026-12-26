@@ -71,6 +71,7 @@ struct SearchParameters {
   // A zero tick count means the opponent is still on the clock.
   const std::atomic<std::chrono::steady_clock::rep>* ponder_start = nullptr;
   std::function<void(const SearchResult&)> info_callback;
+  bool fast_root_search = false;
 };
 
 SearchResult

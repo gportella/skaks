@@ -17,6 +17,15 @@ chess::CliParseResult parse(std::vector<std::string> args) {
   return chess::parse_cli(argc, argv.data());
 }
 
+TEST(CliParseTests, PerfClearsCorrectionHistoryUnlessRequested) {
+  const auto cold = parse({"skaks", "--perf"});
+  ASSERT_FALSE(cold.parse_error) << cold.message;
+  EXPECT_FALSE(cold.options.perf_warm_history);
+  const auto warm = parse({"skaks", "--perf", "--perf-warm-history"});
+  ASSERT_FALSE(warm.parse_error) << warm.message;
+  EXPECT_TRUE(warm.options.perf_warm_history);
+}
+
 TEST(CliParseTests, AcceptsMoveTimeOption) {
   std::vector<std::string> args = {"skaks", "--move-time", "1500"};
   const auto result = parse(std::move(args));

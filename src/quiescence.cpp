@@ -32,8 +32,9 @@ inline int capture_gain(const Move& move) {
 uint16_t collect_quiet_checks(Board& board, SideToMove stm,
                               std::array<uint32_t, kMaxMovementCount>& out,
                               uint16_t max_checks) {
-  const auto count = generate_legal_moves(board, stm, out,
-                                          MoveGenType::QuietMovesOnly);
+  const auto count = timed_generation([&] {
+    return generate_legal_moves(board, stm, out, MoveGenType::QuietMovesOnly);
+  });
   uint16_t kept = 0;
   for (uint16_t i = 0; i < count && kept < max_checks; ++i) {
     if (search_detail::gives_check(board, decode_move(out[i]))) {
@@ -202,13 +203,11 @@ std::optional<int> quiescence_impl(
   }
 
   // Generate candidate moves (all if in check, otherwise noisy only)
-  uint16_t move_count = 0;
   MoveList moves;
-  if (in_check) {
-    move_count = generate_legal_moves(board, stm, moves);
-  } else {
-    move_count = generate_noisy_moves_outside_check(board, stm, moves);
-  }
+  auto move_count = timed_generation([&] {
+    return in_check ? generate_legal_moves(board, stm, moves)
+                    : generate_noisy_moves_outside_check(board, stm, moves);
+  });
 
   // Order captures/promotions for better cutoffs
   RankedMoves ranked_moves(board, moves, move_count, tt_move_code);

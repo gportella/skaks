@@ -305,6 +305,10 @@ void fused_row_reduce(const ElementType* in, ElementType* out, const Ts* const..
     auto* vecIn  = reinterpret_cast<const typename VectorWrapper::type*>(in);
     auto* vecOut = reinterpret_cast<typename VectorWrapper::type*>(out);
 
+#if defined(USE_NEON) && defined(__APPLE__) && defined(__aarch64__) && defined(__clang__)
+    // Expose independent accumulator rows to the Apple silicon load and add units.
+    #pragma clang loop unroll_count(16)
+#endif
     for (IndexType i = 0; i < size; ++i)
         vecOut[i] = fused<VectorWrapper, ops...>(
           vecIn[i], reinterpret_cast<const typename VectorWrapper::type*>(rows)[i]...);

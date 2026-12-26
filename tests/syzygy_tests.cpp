@@ -54,6 +54,19 @@ protected:
   }
 };
 
+TEST_F(QueenTablebase, OnyxEndingPromotesImmediatelyWithNonzeroClock) {
+  auto board = initial_board("8/8/3K4/8/8/5k2/7p/8 b - - 1 120");
+  if (!syzygy::probe_root_dtz(board).available) {
+    GTEST_SKIP() << "KPvK and promotion tables unavailable";
+  }
+  const auto result = search(board);
+  ASSERT_TRUE(result.from_syzygy);
+  EXPECT_EQ(result.best_move.from, 15);
+  EXPECT_EQ(result.best_move.to, 7);
+  EXPECT_EQ(result.best_move.promo_pc, OccupancyType::bQ);
+  EXPECT_EQ(result.nodes, 0u);
+}
+
 TEST_F(QueenTablebase, Rule50LimitsWinsAndWdlFallback) {
   auto board = initial_board("7k/8/8/8/8/8/2Q5/K7 w - - 0 50");
   EXPECT_GT(syzygy::probe_root_wdl(board).score, 0);

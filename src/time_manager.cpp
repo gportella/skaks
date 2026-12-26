@@ -70,7 +70,13 @@ std::uint64_t reserve_stop_overhead(std::uint64_t budget) {
 namespace detail {
 std::uint32_t estimate_moves_to_go(std::uint64_t total_ms,
                                    std::uint64_t increment_ms) {
-  return select_time_regime(total_ms, increment_ms).default_moves_to_go;
+  auto moves = select_time_regime(total_ms, increment_ms).default_moves_to_go;
+  // Without an increment every remaining reply must come from this clock.
+  // Spread the last minute over more moves, especially in the final seconds.
+  if (increment_ms == 0 && total_ms <= 60'000) {
+    moves = total_ms <= 5'000 ? 40 : 30;
+  }
+  return moves;
 }
 } // namespace detail
 
@@ -129,7 +135,7 @@ void TimeManager::configure(SideToMove stm, const SearchLimits& limits) {
 
   std::uint32_t moves_to_go = limits.moves_to_go;
   if (moves_to_go == 0) {
-    moves_to_go = profile.default_moves_to_go;
+    moves_to_go = detail::estimate_moves_to_go(total, increment);
   }
 
   double base_budget = 0.0;

@@ -54,6 +54,7 @@ CliParseResult parse_cli(int argc, char** argv) {
       ("bm,bestmove", "Print best move for the given FEN and exit")
       ("v,version", "Show version information (repeat for extended details)")
       ("p,perf", "Run built-in performance benchmark")
+      ("perf-warm-history", "Keep correction history between benchmark searches")
       ("perf-iters", "Number of benchmark iterations",
        cxxopts::value<int>()->default_value("3"))
       ("perf-suite",
@@ -179,6 +180,7 @@ CliParseResult parse_cli(int argc, char** argv) {
       result.options.params_override = true;
     }
     result.options.perf_mode = parsed.count("perf") > 0;
+    result.options.perf_warm_history = parsed.count("perf-warm-history") > 0;
     result.options.perf_iterations = parsed["perf-iters"].as<int>();
 
     if (result.options.perf_iterations <= 0) {

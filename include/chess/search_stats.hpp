@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 
@@ -68,6 +69,20 @@ inline bool search_stats_print_enabled() {
 inline SearchStats& search_stats() {
   static SearchStats stats{};
   return stats;
+}
+
+template <typename Emit> std::uint16_t timed_generation(Emit emit) {
+  if (!search_stats_enabled() || !search_stats_print_enabled()) {
+    return emit();
+  }
+  const auto start = std::chrono::steady_clock::now();
+  const auto count = emit();
+  const auto elapsed = std::chrono::steady_clock::now() - start;
+  const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed);
+  search_stats().movegen_calls.fetch_add(1, std::memory_order_relaxed);
+  search_stats().movegen_time_ns.fetch_add(
+      static_cast<uint64_t>(ns.count()), std::memory_order_relaxed);
+  return count;
 }
 
 inline void reset_search_stats() {

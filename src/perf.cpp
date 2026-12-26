@@ -175,7 +175,8 @@ int run_perf_mode(Engine& engine, const chess::CliOptions& options) {
 
   std::cout << "[perf] suite=" << suite_label << " cases=" << suites.size()
             << " iterations=" << iterations
-            << " threads=" << engine.thread_count();
+            << " threads=" << engine.thread_count()
+            << " correction_history=" << (options.perf_warm_history ? "warm" : "cold");
   if (use_time) {
     if (options.time_control.per_move) {
       std::cout << " move_time_ms=" << options.time_control.move_time_ms;
@@ -211,6 +212,10 @@ int run_perf_mode(Engine& engine, const chess::CliOptions& options) {
         return EXIT_FAILURE;
       }
 
+      // reset_history seeds repetition tracking but preserves learned corrections.
+      if (!options.perf_warm_history) {
+        engine.clear_history();
+      }
       engine.reset_history(board);
       engine.clear_transposition_table();
       if (search_stats_enabled()) {

@@ -73,6 +73,8 @@ TEST(UciLoopTests, AdvertisesVersionAndThreadsOption) {
   EXPECT_NE(out.find("option name Threads"), std::string::npos);
   EXPECT_NE(out.find("option name Ponder type check default false"),
             std::string::npos);
+  EXPECT_NE(out.find("option name Fast Root Search type check default false"),
+            std::string::npos);
 }
 
 TEST(UciLoopTests, ThreadsOptionClampsToSupportedRange) {

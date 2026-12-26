@@ -17,7 +17,23 @@ TEST(TimeManagerTests, MovesToGoRegimesAdjustWithTimeControl) {
   EXPECT_EQ(estimate_moves_to_go(3'600'000, 0), 45u);   // Classical
   EXPECT_EQ(estimate_moves_to_go(600'000, 0), 30u);     // Rapid
   EXPECT_EQ(estimate_moves_to_go(180'000, 5'000), 20u); // Blitz (3+5)
-  EXPECT_EQ(estimate_moves_to_go(60'000, 0), 20u);      // Bullet
+  EXPECT_EQ(estimate_moves_to_go(60'000, 0), 30u);
+  EXPECT_EQ(estimate_moves_to_go(5'000, 0), 40u);
+  EXPECT_EQ(estimate_moves_to_go(5'000, 10), 20u);
+}
+
+TEST(TimeManagerTests, SuddenDeathPreservesTimeForTheEnding) {
+  chess::TimeManager manager;
+  chess::SearchLimits limits{};
+  limits.use_time = true;
+  limits.black_time_ms = 954; // Skaks's clock at move 70 against Onyx.
+  manager.configure(chess::SideToMove::Black, limits);
+  const auto saved = manager.hard_limit_ms();
+  EXPECT_GT(saved, 0u);
+  EXPECT_LE(saved, 30u);
+  limits.moves_to_go = 20;
+  manager.configure(chess::SideToMove::Black, limits);
+  EXPECT_GT(manager.hard_limit_ms(), saved);
 }
 
 TEST(TimeManagerTests, BulletUsesTwentyMovesUnlessClockSpecifiesOtherwise) {

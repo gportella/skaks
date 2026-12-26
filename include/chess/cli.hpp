@@ -33,6 +33,7 @@ struct CliOptions {
   bool params_override = false;
   std::string params_path;
   bool perf_mode = false;
+  bool perf_warm_history = false;
   int perf_iterations = 3;
   std::string perf_suite;
   std::string perf_suite_file;
