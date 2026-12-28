@@ -44,30 +44,6 @@ uint16_t collect_quiet_checks(Board& board, SideToMove stm,
   return kept;
 }
 
-// Outside check a pawn off the king's rays cannot be pinned. One free
-// push proves mobility without generating all quiet moves at every leaf.
-bool has_move_outside_check(Board& board, SideToMove stm) {
-  const bool white = stm == SideToMove::White;
-  const auto king = board.king_positions[white ? 0 : 1];
-  const auto pawn = white ? Piece::wP : Piece::bP;
-  const auto mobile = board.pieces_bb[static_cast<std::size_t>(pawn)] &
-                      ~queen_rays(static_cast<std::size_t>(king));
-  const auto pushes = white ? mobile << 8 : mobile >> 8;
-  const auto occupied = board.occupancy[static_cast<std::size_t>(PieceColor::Both)];
-  if (pushes & ~occupied) {
-    return true;
-  }
-  const auto knight = white ? Piece::wN : Piece::bN;
-  auto knights = board.pieces_bb[static_cast<std::size_t>(knight)] &
-                 ~queen_rays(to_index(king));
-  while (knights) {
-    if (KNIGHT_ATTACKS[to_index(poplsb(knights))] & ~board.occupancy[to_index(stm)]) {
-      return true;
-    }
-  }
-  return has_legal_moves(board, stm);
-}
-
 // Extend the search in noisy positions to avoid the horizon effect.
 std::optional<int> quiescence_impl(
     Board& board, int alpha, int beta, SideToMove stm,
@@ -114,7 +90,7 @@ std::optional<int> quiescence_impl(
   };
   if (qply >= limit) {
     if (!checked()) {
-      return has_move_outside_check(board, stm) ? static_score() : 0;
+      return search_detail::has_move_outside_check(board, stm) ? static_score() : 0;
     }
     // NNUE requires a position outside check. Search evasions only, with
     // a hard stop for repeated counterchecks. Preserve terminal mates.
@@ -183,7 +159,7 @@ std::optional<int> quiescence_impl(
   const int alpha_origin = alpha;
   const int beta_origin = beta;
   const bool in_check = qply >= limit || checked();
-  if (!in_check && !has_move_outside_check(board, stm)) {
+  if (!in_check && !search_detail::has_move_outside_check(board, stm)) {
     store_score(0, TranspositionFlag::Exact, Move{});
     return 0;
   }

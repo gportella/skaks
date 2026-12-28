@@ -342,6 +342,7 @@ class Nova {
   const int base;
   std::array<std::vector<Move>, limit + 1> line;
   std::span<const uint32_t> excluded;
+  std::optional<Move> previous_root;
   bool stopped = false;
   SearchResult::Outcome outcome = SearchResult::Outcome::InProgress;
 
@@ -372,11 +373,12 @@ class Nova {
 
   template<bool PV>
   int search(int depth, int alpha, int beta, int height, int start,
-             const Move* parent, AncestorEvaluations ancestors) {
+             const Move* parent, AncestorEvaluations ancestors,
+             uint32_t omitted = 0) {
     const auto stm = board.side_to_move;
     const int ply = base + height;
     const bool root = height == 0;
-    const bool restricted = root && !excluded.empty();
+    const bool restricted = omitted || (root && !excluded.empty());
     auto* tt = restricted ? nullptr : s.tt;
     if constexpr (PV) line[to_index(height)].clear();
     if (should_abort_due_to_time(s, nodes, (nodes & 63U) == 0)) {
@@ -429,24 +431,14 @@ class Nova {
     }
     const Move* hint = hit && entry.best_move.moving_pc != OccupancyType::empty
                          ? &entry.best_move : nullptr;
+    // Keep the principal move across iterations even when the TT is disabled
+    // or another worker has displaced the root entry.
+    if (root && !restricted && !hint && previous_root) hint = &*previous_root;
     const bool check = s.nnue_adapter->in_check(board, stm);
     auto& ordering = s.ordering;
     const auto counter = parent ? ordering.counter_move(*parent) : 0U;
-    MovePicker moves(board, stm, hint, s.killers, ordering.history_matrix(), ply,
-                     counter, ordering.continuation_table(), parent, check);
-    if (restricted) {
-      moves.exclude([&](uint32_t m) {
-        return std::find(excluded.begin(), excluded.end(), m) != excluded.end();
-      });
-    }
-    if (!moves.has_move(0)) {
-      if (restricted) return 0;
-      if (root) outcome = check ? SearchResult::Outcome::Mate
-                                : SearchResult::Outcome::DrawByStalemate;
-      return check ? normalize_mate_score(-MATE_VALUE, ply) : 0;
-    }
-    if (!root && !hint && depth >= 5 && !check) --depth;
-    const bool selective = !PV && !check && !is_mate_score(alpha) && !is_mate_score(beta);
+    if (!root && !omitted && !hint && depth >= 5 && !check) --depth;
+    const bool selective = !PV && !omitted && !check && !is_mate_score(alpha) && !is_mate_score(beta);
     std::optional<int> eval;
     std::uint64_t pawns = 0, pieces = 0;
     if (!check && !root) {
@@ -458,10 +450,11 @@ class Nova {
     const bool improving = eval && ancestors.grandparent && *eval > *ancestors.grandparent;
     if (selective && depth <= 7 && *eval - 95 * depth + (improving ? 50 : 0) >= beta) {
       if (stats) stats->rfp_cutoffs.fetch_add(1, std::memory_order_relaxed);
-      return *eval;
+      return search_detail::has_move_outside_check(board, stm) ? *eval : 0;
     }
     if (selective && parent && *eval >= beta && board.fifty_move_counter < 99 &&
         allow_null_move_outside_check(board, depth, 4)) {
+      if (!search_detail::has_move_outside_check(board, stm)) return 0;
       if (stats) stats->null_move_attempts.fetch_add(1, std::memory_order_relaxed);
       const auto undo = make_null_move(board);
       s.nnue_adapter->push_null();
@@ -476,6 +469,37 @@ class Nova {
       }
     }
 
+    MovePicker moves(board, stm, hint, s.killers, ordering.history_matrix(), ply,
+                     counter, ordering.continuation_table(), parent, check);
+    if (omitted) {
+      moves.exclude([omitted](uint32_t m) { return m == omitted; });
+    } else if (restricted) {
+      moves.exclude([&](uint32_t m) {
+        return std::find(excluded.begin(), excluded.end(), m) != excluded.end();
+      });
+    }
+    if (!moves.has_move(0)) {
+      if (omitted) return alpha;
+      if (restricted) return 0;
+      if (root) outcome = check ? SearchResult::Outcome::Mate
+                                : SearchResult::Outcome::DrawByStalemate;
+      return check ? normalize_mate_score(-MATE_VALUE, ply) : 0;
+    }
+    // A reduced search of the alternatives can prove the TT move deserves
+    // extra depth. The exclusion node cannot reuse or store the full position.
+    bool singular = false;
+    if (!root && depth >= 7 && height < 2 * depth && moves.tt_code() &&
+        entry.depth >= depth - 3 &&
+        orient_tt_flag(stm, entry.flag) != TranspositionFlag::UpperBound) {
+      const int score = orient_score(stm, TranspositionTable::decode_score(entry.score, ply));
+      if (!is_mate_score(score)) {
+        const int threshold = score - 3 * depth;
+        const int alternative = search<false>((depth - 1) / 2, threshold - 1, threshold,
+                                               height, start, parent, ancestors, moves.tt_code());
+        if (stopped) return 0;
+        singular = alternative < threshold;
+      }
+    }
     const int initial = alpha;
     int best = -INF;
     Move winner{};
@@ -492,8 +516,8 @@ class Nova {
       const int history = quiet ? ordering.history_score(move) +
           (parent ? ordering.continuation_score(*parent, move) : 0) : 0;
       if (selective && tried && !protected_move && depth <= 4) {
-        const int cap = (improving ? 5 : 3) + depth * depth;
-        if (quiet && history <= 0 && (tried >= cap || *eval + 105 * depth + 60 <= alpha)
+        const int cap = (improving ? 5 : 3) + depth * depth / (improving ? 1 : 2);
+        if (quiet && history <= depth * depth && (tried >= cap || *eval + 105 * depth + 60 <= alpha)
             && !search_detail::gives_check(board, move)) {
           if (stats && tried >= cap) stats->lmp_prunes.fetch_add(1, std::memory_order_relaxed);
           continue;
@@ -512,7 +536,9 @@ class Nova {
       s.nnue_adapter->push_move(move);
       const bool gives_check = depth >= 2 &&
           s.nnue_adapter->in_check(board, board.side_to_move);
-      const int next = depth - 1 + static_cast<int>(gives_check && height < 2 * depth + 8);
+      const bool extend = (singular && code == moves.tt_code()) ||
+                          (gives_check && height < 2 * depth + 8);
+      const int next = depth - 1 + static_cast<int>(extend);
       const int restart = move_is_irreversible(move) ? ply + 1 : start;
       const AncestorEvaluations chain{eval, ancestors.parent};
       int value;
@@ -572,7 +598,7 @@ class Nova {
       }
       if (quiet) failed[failures++] = code;
     }
-    if (eval && is_quiet_move(winner) && !is_mate_score(best) &&
+    if (!omitted && eval && is_quiet_move(winner) && !is_mate_score(best) &&
         search_detail::informative_correction(best, *eval, initial, beta)) {
       update_correction_history(s, stm, parent, pawns, pieces, depth,
                                 orient_score(stm, best - *eval));
@@ -603,6 +629,7 @@ public:
     if (!stopped && !line[0].empty()) {
       result.principal_variation = line[0];
       result.best_move = line[0].front();
+      if (skip.empty()) previous_root = result.best_move;
       result.pv_length = static_cast<int>(line[0].size());
     }
     return result;

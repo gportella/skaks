@@ -2,11 +2,36 @@
 
 #include "chess/attack_masks.hpp"
 #include "chess/moves.hpp"
+#include "chess/ray_tables.hpp"
 
 #include <algorithm>
 #include <optional>
 
 namespace chess::search_detail {
+
+// Outside check a pawn off the king's rays cannot be pinned. One free
+// push proves mobility without generating all quiet moves at every leaf.
+inline bool has_move_outside_check(Board& board, SideToMove stm) {
+  const bool white = stm == SideToMove::White;
+  const auto king = board.king_positions[white ? 0 : 1];
+  const auto pawn = white ? Piece::wP : Piece::bP;
+  const auto mobile = board.pieces_bb[static_cast<std::size_t>(pawn)] &
+                      ~queen_rays(static_cast<std::size_t>(king));
+  const auto pushes = white ? mobile << 8 : mobile >> 8;
+  const auto occupied = board.occupancy[static_cast<std::size_t>(PieceColor::Both)];
+  if (pushes & ~occupied) {
+    return true;
+  }
+  const auto knight = white ? Piece::wN : Piece::bN;
+  auto knights = board.pieces_bb[static_cast<std::size_t>(knight)] &
+                 ~queen_rays(to_index(king));
+  while (knights) {
+    if (KNIGHT_ATTACKS[to_index(poplsb(knights))] & ~board.occupancy[to_index(stm)]) {
+      return true;
+    }
+  }
+  return has_legal_moves(board, stm);
+}
 
 // Mate distances use the same absolute ply as normalize_mate_score.
 // The side to move can already be mated, but cannot win before its next move.

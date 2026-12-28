@@ -4,6 +4,8 @@ from collections import Counter, defaultdict
 from pathlib import Path
 import re
 import sys
+from statistics import mean, stdev
+from math import sqrt
 import chess.pgn
 
 
@@ -41,3 +43,11 @@ assert tuple(map(int, last)) == (
     counts[0.5],
 )
 print(counts, terminations)
+
+# Colors from the same opening are correlated. Treat a pair as one observation.
+scores = [sum(pair.values()) / 2 for pair in pairs.values() if len(pair) == 2]
+if len(scores) >= 2:
+    half_width = 1.96 * stdev(scores) / sqrt(len(scores))
+    print(
+        f"{len(scores)} pairs, score {mean(scores):.2%}, approximate 95% margin ±{half_width:.2%}"
+    )

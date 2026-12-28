@@ -31,6 +31,24 @@ TEST(SearchCorrection, BoundsMustProveDirectionOfEvaluationError) {
   EXPECT_TRUE(informative_correction(-21, -20, -20, 0));
 }
 
+TEST(SearchPruning, MobilityBeforeEarlyCutoffsRespectsPinsAndStalemate) {
+  using namespace chess;
+  for (const char* fen : {
+           "7k/5Q2/6K1/8/8/8/8/8 b - - 0 1",
+           "knR5/8/1K6/8/8/8/8/8 b - - 0 1",
+           "knR5/6p1/1K6/8/8/8/8/8 b - - 0 1",
+           "knR5/8/1K6/8/6n1/8/8/8 b - - 0 1",
+           "8/8/8/8/8/1k6/6P1/KNr5 w - - 0 1"}) {
+    SCOPED_TRACE(fen);
+    auto board = initial_board(fen);
+    const auto stm = board.side_to_move;
+    const auto before = board_to_fen(board);
+    const bool expected = has_legal_moves(board, stm);
+    EXPECT_EQ(search_detail::has_move_outside_check(board, stm), expected);
+    EXPECT_EQ(board_to_fen(board), before);
+  }
+}
+
 TEST(SearchPruning, DepthSlopesPreserveBaselineAndShallowRules) {
   using namespace chess::search_detail;
   for (int d = 1; d <= 12; ++d) {

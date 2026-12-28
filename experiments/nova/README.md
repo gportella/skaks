@@ -1,10 +1,10 @@
-# Skaks Nova — first search milestone
+# Skaks Nova — search experiments
 
 This research branch starts at 45b9730. Nova replaces the recursive negamax and move evaluation paths with templated PV and scout search, integer bounds, worker-local PV buffers, history updates on quiet cutoffs, internal reductions, late move reductions and full-depth verification. Quiescence owns the horizon node. A flat depth-one search from the initial position counts 21 nodes.
 
-Nova retains the existing UCI driver, iterative deepening and aspiration loop, staged picker, NNUE, correction history, Syzygy probes, transposition table and Lazy SMP workers. It omits several release features including singular extensions and ProbCut. It does not import the separately generated ChecksNear ranking policy. The comparison measures the combined effect of this design. It does not isolate a particular heuristic. TT aging and shared static evaluations were deferred.
+Nova retains the existing UCI driver, iterative deepening and aspiration loop, staged picker, NNUE, correction history, Syzygy probes, transposition table and Lazy SMP workers. The first milestone omits several release features including singular extensions and ProbCut. It does not import the separately generated ChecksNear ranking policy. The comparison measures the combined effect of this design. It does not isolate a particular heuristic. TT aging and shared static evaluations were deferred.
 
-## Comparison
+## First milestone comparison
 
 The control was the byte-identical local ChecksNear release (SHA-256 prefix 9d7aea01c15f). Both engines used the same two SF18 networks, Fast Root Search, one thread and 128 MiB hash. Each timing position was preceded by a fresh game and one depth-one warm-up. Engine order alternated. Node totals are not directly comparable because the release counts the main-to-quiescence transition twice.
 
@@ -33,3 +33,57 @@ python3 "$lab/verify_match.py" match "$BOOK"
 ```
 
 Local inputs were build/frontier/fens.txt, build/puzzle-lab, and build/rank/fresh.pgn in the main checkout.
+
+## Second milestone
+
+First Nova (a8636af, executable 61c4e5456dcc) made 1,602,515 evaluation calls and 1,325,784 move generation calls across the first 24 depth-10 positions. Release made 1,110,814 and 700,664 respectively. These counters include work along different search trees.
+
+Delaying the picker until after early cutoffs left all 24 moves and individual node counts intact. A pawn push or knight move off the king's rays can establish mobility cheaply outside check. Ambiguous positions still use legal move generation. Median time improved by 2–4% in two short samples. Linking the release ordering policy into this build raised median time by 24% in one screen.
+
+An aggressive variant (92fa088b549c) combined earlier quiet reductions, reduced late trades, tighter SEE and futility pruning, and fewer check extensions. It saved 27% in median paired time relative to first Nova. It lost both match tests. Its median reported depth was 10 against first Nova's 9, so extra reported depth alone was a poor selection criterion.
+
+The follow-up (bd54d8f9d259) instead keeps the first version's reductions and check extensions. It prunes some low-history quiets earlier in non-improving positions. From depth seven it can extend a legal TT move by one ply if every alternative falls short of a reduced threshold. The exclusion search bypasses the position's TT entry, early pruning and history updates at that node. The principal root move also survives loss of its TT entry. This build passed all 157 tests.
+
+### Match conditions
+
+The fast tests used 1+0.01, 128 MiB hash per engine, one thread, six concurrent games, and a logistic 0 versus +20 Elo SPRT with 5% error settings. Both controls faced each variant separately. Each comparison had a 158-pair cap, using entries 97–254 from fresh.pgn, in reverse order for the follow-up. All 158 final positions were unique and absent from milestone one. The slower check used the first 24 pairs from external.pgn, disjoint from fresh.pgn. No matches ran concurrently with builds or other matches. In the logs the reference is always named Release, including when it is first Nova.
+
+| Candidate | Reference | Clock | W / D / L | Score | Final LLR | Result |
+| --- | --- | --- | --- | --- | --- | --- |
+| Aggressive | First Nova | 1+0.01 | 10 / 64 / 26 | 42.00% | −2.96 | H0 |
+| Aggressive | Release | 1+0.01 | 7 / 48 / 45 | 31.00% | −2.96 | H0 |
+| Follow-up | First Nova | 1+0.01 | 78 / 170 / 68 | 51.58% | +0.12 | Inconclusive |
+| Follow-up | Release | 1+0.01 | 62 / 181 / 73 | 48.26% | −3.05 | H0 |
+| Follow-up | Release | 5+0.05 | 15 / 32 / 1 | 64.58% | +1.34 | Inconclusive |
+| Follow-up | Release (replication) | 1+0.01 | 8 / 27 / 13 | 44.79% | −1.17 | Inconclusive |
+| Follow-up | Release (replication) | 5+0.05 | 8 / 37 / 3 | 55.21% | +0.64 | Inconclusive |
+
+H0 favors 0 over +20 Elo. It does not establish an exact rating difference. The follow-up's fast scores have approximate 95% margins of ±3.57 and ±3.38 percentage points when treating opening pairs as observations. The tests reuse openings across variants and should not be pooled. The first 5+0.05 sample ended with 12 won opening pairs, 11 tied and one lost. All 16 decisive games ended in mate. This prompted a separate replication using entries 25–48 from external.pgn at both clocks, with the same binaries and settings.
+
+### Costs
+
+On the same first 24 positions the aggressive variant used 1,117,414 evaluation calls and 664,659 move generation calls. The follow-up used 2,089,777 and 1,075,862. The extra evaluations outweigh cheaper move generation. The variants change several features at once, so these results cannot attribute the loss to any single parameter.
+
+Across all 48 positions release took 2.77 s to reach depth 10 in total. The follow-up took 5.20 s, a median paired ratio of 1.76. On the last 24 positions alone the median ratio was 2.05. At 200 ms release averaged depth 11.88 and Nova 10.46. On 84 tactical positions release got 78 and Nova 79. In their fast games median reported depth was 9 for release and 8 for Nova. Some endings in both engines reported depths beyond 128, which makes the mean misleading.
+
+On the replication openings Nova improved at the longer clock on 12 pairs, tied on seven and fell back on five. The mean paired difference of +10.42 percentage points has an approximate 95% margin of ±11.39 points. Across the two disjoint longer samples Nova scored 23 wins, 69 draws and four losses (59.90%). This is exploratory since the second test was chosen after seeing the first result. Keep release as the playing engine pending an independent longer-clock SPRT.
+
+### Additional reproduction commands
+
+Use the engine paths and local inputs described above. BOOK2 contains the last 158 opening lines in reverse order. LONG contains the first 24 external openings and REPEAT contains the next 24. Each directory must be new.
+
+```sh
+python3 "$lab/profile.py" "$FENS" "$FIRST" "$NOVA" "$REF"
+python3 "$lab/screen.py" "$DEV24" screen.json "$FIRST" "$NOVA" "$REF"
+ROUNDS=158 sh "$lab/match.sh" "$FIRST" "$NOVA" "$BOOK2" first-match
+ROUNDS=158 sh "$lab/match.sh" "$REF" "$NOVA" "$BOOK2" release-match
+TC=5+0.05 ROUNDS=24 sh "$lab/match.sh" "$REF" "$NOVA" "$LONG" long-match
+ROUNDS=24 sh "$lab/match.sh" "$REF" "$NOVA" "$REPEAT" fast-repeat
+TC=5+0.05 ROUNDS=24 sh "$lab/match.sh" "$REF" "$NOVA" "$REPEAT" long-repeat
+python3 "$lab/verify_match.py" fast-repeat "$REPEAT"
+python3 "$lab/verify_match.py" long-repeat "$REPEAT"
+python3 "$lab/verify_match.py" first-match "$BOOK2"
+python3 "$lab/verify_match.py" release-match "$BOOK2"
+python3 "$lab/verify_match.py" long-match "$LONG"
+python3 "$lab/game_depth.py" first-match/games.pgn release-match/games.pgn
+```
