@@ -188,4 +188,47 @@ All variants passed 159 tests. Matched Release builds without PGO used the same 
 | Held-out nodes | 3,080,751 | — | 2,225,162 | 1,716,104 |
 | Held-out total time | 2.74 s | — | 2.11 s | 1.64 s |
 
-The final candidate changed nine of 24 held-out moves. Compare it directly against M3 before promotion. The separate m5/race match uses m2/reverse.pgn, up to 158 pairs, one concurrent game, 5+0.05, one thread and 128 MiB. Its SPRT is −15 versus +15 Elo. The challenger is named Nova and M3 is named Release in this log. Neither binary replaces the optimized ladder participant. Run results.py with the ladder directory to include the separate trial in results.md.
+The final candidate changed nine of 24 held-out moves. In a separate match against M3, Nova Cut scored 13 wins, 54 draws and five losses (55.56%). The paired logistic SPRT crossed the upper boundary at +2.97 for −15 versus +15 Elo. Both engines used one thread and 128 MiB at 5+0.05 on reversed openings from m2/reverse.pgn.
+
+## 0.24.0 release
+
+The Apple Silicon PGO build passed 159 tests. It reproduced every move, score and node count across 48 depth-10 positions (2,996,282 nodes). Total elapsed time fell from 2.686 to 2.513 seconds compared with the same search without PGO. These timings describe one machine and position set.
+
+Run from the lab directory. Set PYTHON to a Python interpreter with python-chess. Use a fresh output directory with a book.pgn containing at least 96 opening lines. The release used lines 101–196 from the original ladder book. Each engine plays both colors from the first 16 plies, at one thread and 128 MiB. On macOS, caffeinate holds sleep assertions for the lifetime of the command. Keep the computer plugged in and its lid open.
+
+```sh
+export NOVA_BINARY="$PWD/v024/skaks"
+lab=source/experiments/nova
+for opponent in Onyx Sable SF3190 Obsidian Reckless; do
+  pairs=96
+  case "$opponent" in Obsidian|Reckless) pairs=10 ;; esac
+  ROUNDS=$pairs caffeinate -is sh "$lab/ladder.sh" field "$opponent"
+done
+"$PYTHON" "$lab/standings.py" field --release
+caffeinate -is "$PYTHON" "$lab/turning_points.py" "$(command -v stockfish)" points.json field/Obsidian/games.pgn field/Reckless/games.pgn
+"$PYTHON" "$lab/ponder_smoke.py" "$NOVA_BINARY"
+```
+
+The loss screen tests up to three candidate moves per loss selected by disagreement or a drop in Skaks’ own evaluation. Stockfish compares the best line to a search restricted to the played move at 120k nodes each, repeating gaps of at least 45 centipawns at 600k. This is a way to find positions for experiments. Different search trees and missing repetition history can change the estimates.
+
+### Field results
+
+Skaks 0.24.0 played at 5+0.05. The three release matches used the logistic −15/+15 Elo test with 5% error settings. The two shorter matches stopped at ten pairs each. None of the games had a time loss or depth-zero report. The rating limit on Stockfish is a UCI setting. These matches do not establish an absolute Elo.
+
+| Opponent | W / D / L | Score | LLR | Decision |
+| --- | ---: | ---: | ---: | --- |
+| Onyx 2.0 | 47 / 22 / 1 | 82.86% | 3.02 | Nova ahead |
+| Sable 3.0 | 35 / 33 / 2 | 73.57% | 3.02 | Nova ahead |
+| Stockfish 18 limited to 3190 | 39 / 25 / 6 | 73.57% | 3.02 | Nova ahead |
+| Obsidian dev-16.15 | 0 / 9 / 11 | 22.50% | -0.86 | Inconclusive |
+| Reckless 0.9.0 | 0 / 8 / 12 | 20.00% | -0.86 | Inconclusive |
+
+### Learning from losses
+
+Of 69 decisions screened against Obsidian and Reckless, nine cleared the initial verification threshold. Stockfish 18 still preferred the alternative by at least 45 centipawns in eight cases after searching each of the two moves separately for three million nodes. The resulting [positions](decisions.json) store scores from the player's perspective. These are comparison lines, not proven solutions. Replay with a cold hash at the game node count and at four times that budget.
+
+```sh
+"$PYTHON" "$lab/replay_decisions.py" "$NOVA_BINARY" "$lab/decisions.json"
+```
+
+Skaks found 37.Kc4 against Obsidian and 56...Rf8 against Reckless at the larger budget. Disabling late move reductions in pawn endings found Kc4 sooner, but across 21 other pawn endings played with both colors at 1+0.05 the change scored 12 wins, 17 draws and 13 losses. Disabling root reductions found 26.Ne4 against Obsidian at the original budget and scored 17 wins, 33 draws and 14 losses on a separate 32-pair screen at 1+0.01. Neither result justifies changing the release settings.

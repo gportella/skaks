@@ -6,7 +6,7 @@
 namespace chess {
 
 inline constexpr std::string_view kEngineName = "ŝ𝕜𝕒𝕜ŝ";
-inline constexpr std::string_view kEngineVersion = "0.23.1";
+inline constexpr std::string_view kEngineVersion = "0.24.0";
 
 inline constexpr std::array<std::string_view, 22> kOptimizationFeatures{
     "Bitboard generation with precomputed attack masks and magic bitboards",
@@ -14,7 +14,7 @@ inline constexpr std::array<std::string_view, 22> kOptimizationFeatures{
     "Zobrist hashing for incremental board state keys",
     "Repetition detection through historical position tracking",
     "Move ordering seeded by cached transposition moves",
-    "PV search with some reductions",
+    "Nova Cut principal variation search with verified reductions",
     "Root move exclusion support for iterative deepening",
     "Quiescence search to reduce horizon effect",
     "Killer move heuristic for quiet move ordering",
@@ -29,7 +29,7 @@ inline constexpr std::array<std::string_view, 22> kOptimizationFeatures{
     "Extensive CLI modes for self-play, benchmarking, and profiling",
     "Futility, reverse futility and SEE pruning in search",
     "Syzygy tablebase probing support",
-    "Singular/negative extensions, ProbCut refinements, and LMR tweaks",
+    "Bounded singular extensions, verified capture ProbCut and adaptive aspiration windows",
     "Eval correction history and quiescence pruning upgrades"};
 
 } // namespace chess

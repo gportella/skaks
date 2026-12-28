@@ -37,7 +37,7 @@ Look for `bestmove` after the search. Send `quit` to exit. Use `--help` for CLI 
 | `Threads` | Search threads, including the coordinator. Use one thread for repeatable comparisons. Fixed-node searches always use one thread. |
 | `Hash` | Transposition table size in MiB. |
 | `Ponder` | Search during the opponent’s turn when the GUI sends `go ponder`. The turn clock starts on `ponderhit`. |
-| `Fast Root Search` | Experimental, off by default. Use narrower windows and reduced depth on late root moves in single-line searches. See [measurements](experiments/depth/README.md). |
+| `Fast Root Search` | Experimental, off by default. Reduce late quiet root moves and spend less time on forced replies in clocked games. See [Nova measurements](experiments/nova/README.md). |
 | `SyzygyPath` | Directory containing local endgame tablebases. On startup, Skaks uses `SKAKS_SYZYGY_PATH` or automatically discovers the pair of directories `~/.local/share/skaks/Syzygy345WDL` and `~/.local/share/skaks/Syzygy345DTZ`. |
 | `--no-polyglot` | Disable opening book moves when benchmarking search. Use `--polyglot-book PATH` to select a book. |
 
@@ -54,27 +54,28 @@ To install the release binary under `~/bin`, run `cmake --install build/release 
 | Move generation | Bitboards, precomputed attacks and magic bitboards for sliding pieces. A legal transposition move can be tried before generating the remaining moves. |
 | Search | Iterative deepening, negamax alpha-beta, principal variation search and aspiration windows. A move that beats a reduced search window gets a closer look. |
 | Move ordering | Try the cached move first. Rank captures by victim, attacker and static exchange evaluation (SEE). Even exchanges rank ahead of ordinary quiet moves. Killers, countermoves and history tables guide quiet moves. |
-| Selectivity | Late move reductions cover quiet moves and selected late captures. Shallow reverse futility and null-move reductions use the change in static evaluation. Quiescence checks forcing captures before discarding losing exchanges. Mate-distance pruning cuts lines that cannot improve the result. |
-| Evaluation | Incremental Stockfish 18 NNUE updates through the Skaks adapter. The adapter converts evaluation units to centipawns. Workers retain evaluation corrections across moves. They learn from quiet best moves outside check when the score or bound establishes the direction of the error. A new game clears the corrections. |
+| Selectivity | Nova reduces late quiet moves and verifies improvements at full depth. ProbCut checks promising captures in quiescence and a reduced search before pruning. Shallow reverse futility and null-move reductions use the change in static evaluation. Quiescence checks forcing captures before discarding losing exchanges. Mate-distance pruning cuts lines that cannot improve the result. |
+| Evaluation | Incremental Stockfish 18 NNUE updates through the Skaks adapter. The adapter converts evaluation units to centipawns. Workers retain evaluation corrections and age move histories across searches. They learn from quiet best moves outside check when the score or bound establishes the direction of the error. A new game clears the corrections. |
 | Draws and endings | Repetition history, insufficient material, the fifty-move rule and optional Syzygy probes. A checkmating move takes precedence over a draw claim. |
 | Clock management | Soft and hard deadlines account for time remaining and increment. Stable best moves can finish early. A falling score or changing principal variation can justify another iteration. In sudden death with no increment, Skaks budgets for 30 more moves at 60 seconds or less and 40 at five seconds or less. An explicit `movestogo` takes precedence. |
 
-The UCI `seldepth` value tracks the deepest ply reached across iterations, retries, quiescence and collected helper results. Skaks searches at least one move before using static exchange evaluation to prune captures. When the leading moves fail to produce an expected cutoff, Skaks raises the late quiet move limit by two. The [decision audit](experiments/decisions/README.md) explains both changes and their match results. See also the [search experiments](experiments/drive/README.md), [depth study against Sable](experiments/budget/README.md) and [position suite](validation_puzzles/engine_lab/README.md).
+The UCI `seldepth` value tracks the deepest ply reached across iterations, retries, quiescence and collected helper results. Skaks searches at least one move before using static exchange evaluation to prune captures. Late quiet pruning considers history and the depth the move would receive after reductions. The [Nova experiments](experiments/nova/README.md) document the search and paired tests. See also the [search experiments](experiments/drive/README.md), [depth study against Sable](experiments/budget/README.md) and [position suite](validation_puzzles/engine_lab/README.md).
 
 ### Evaluation choices
 
 I tried tuning the handcrafted evaluation with piece-square tables, Texel fitting and self-play. Fitting game results better didn’t consistently translate into better play. In an early 954-game Fastchess comparison at 5 seconds plus 100 ms per move, the NNUE build scored 739 wins, 181 losses and 34 draws against the handcrafted build. That result motivated the switch to NNUE.
 
-The Stockfish 18 adapter caches uncorrected evaluations by position and exact halfmove clock. Each adapter uses 256 KiB for the cache. See the [speed measurements](experiments/speed/README.md) for time to depth, game results and verification.
+The Stockfish 18 adapter caches the blended network score before applying the halfmove clock adjustment. Every hit uses the current clock. Each adapter uses 1 MiB for the cache on arm64. See the [speed measurements](experiments/speed/README.md) for time to depth, game results and verification.
 
 CMake checks the two network files in `sf_nnue/` and downloads missing files into the build directory. Set `-Dnnue_dir=/path/to/networks` to supply them locally. Supported AArch64 builds enable NEON by default. To experiment with the handcrafted evaluator, configure with `-DSKAKS_ENABLE_HCE=ON` and run with `--no-nnue --uci`.
 
 ## Versions
 
-The engine reports **0.23.1**. Use `git rev-parse --short HEAD` alongside the engine version when recording benchmarks.
+The engine reports **0.24.0**. Use `git rev-parse --short HEAD` alongside the engine version when recording benchmarks.
 
 | Version | Changes |
 | --- | --- |
+| 0.24.0 | [Nova Cut](experiments/nova/README.md) with verified capture ProbCut, adaptive aspiration windows, persistent move ordering and a clock-aware NNUE cache. |
 | 0.23.1 | [Optional Fast Root search](experiments/depth/README.md), sudden-death clock fixes, [Apple silicon NNUE speedup and repeatable benchmarks](experiments/cpuprofile/README.md). |
 | 0.23.0 | Independent-root Lazy SMP, shared transposition bounds, quiescence probe reuse, tuning parameter fixes and an optional [profile-guided build](experiments/profile/README.md). |
 | 0.22.0 | Negamax, staged move generation, cached NNUE scores, filtered correction history, revised reductions and time management, reusable search workers, selective depth reporting and clock-aware Syzygy root probing. |
@@ -87,7 +88,7 @@ The engine reports **0.23.1**. Use `git rev-parse --short HEAD` alongside the en
 
 ## Results
 
-These are local Fastchess comparisons. Each opening was played twice with reversed colors. The sequential probability ratio tests (SPRTs) compared 0 against +20 logistic Elo at 5% error rates. The decision boundaries were ±2.94. A positive score at the game cap can still be inconclusive.
+These are local Fastchess comparisons. Each opening was played twice with reversed colors. The sequential probability ratio tests (SPRTs) compare 0 against +20 logistic Elo unless otherwise specified, with 5% error settings. The decision boundaries were ±2.94. A positive score at the game cap can still be inconclusive.
 
 ### Skaks 0.23.0
 

@@ -86,8 +86,14 @@ def stats(folder, label=None, reference=None):
     )
 
 
-def render(root):
-    records = [stats(root / name) for name in NAMES]
+def render(root, release=False):
+    names = ("Onyx", "Sable", "SF3190") if release else NAMES
+    records = [stats(root / name) for name in names]
+    if release:
+        for name, label in (("Obsidian", "Obsidian"), ("Reckless", "Reckless")):
+            if (root / name).is_dir():
+                records.append(stats(root / name, label))
+        records.sort(key=lambda r: r["score"] if r["games"] else -1, reverse=True)
     now = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
     page = [
         """<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="30"><title>Nova · engine ladder</title>
@@ -108,7 +114,12 @@ def render(root):
         page.append("</table>")
 
     count = min(32, min(len(r["values"]) for r in records))
-    if count == 32:
+    if release:
+        page[0] = page[0].replace("Nova · engine ladder", "Skaks 0.24.0 · Nova Cut")
+        page.append(
+            "<p>Independent release tests on fresh openings. Each score is from Skaks’ perspective. Stockfish uses its UCI rating limit. Obsidian and Reckless play at full strength in short screens capped at 10 pairs each.</p>"
+        )
+    elif count == 32:
         page.append("<h2>Common-opening ranking</h2>")
         ratings = [(0.5, "Nova M3", "0", "Reference")]
         for r in records:
@@ -146,7 +157,7 @@ def render(root):
         ],
     )
     page.append(
-        "<p>Each logistic SPRT compares −15 against +15 Elo at 5% error settings. Boundaries are ±2.94. LLR follows the latest Fastchess checkpoint. A maximum of 606 opening pairs prevents reuse. Flags count games with a time loss, unusual termination or depth-zero report. Results include those games.</p>"
+        "<p>Each logistic SPRT compares −15 against +15 Elo at 5% error settings. Boundaries are ±2.94. LLR follows the latest Fastchess checkpoint. Each opening is played with both colors. Flags count games with a time loss, unusual termination or depth-zero report. Results include those games.</p>"
     )
     if read(root / "issues"):
         page.append("<pre>" + escape(read(root / "issues")) + "</pre>")
@@ -160,5 +171,9 @@ def render(root):
 
 if __name__ == "__main__":
     root = Path(sys.argv[1])
-    while not render(root) and "--watch" in sys.argv and not (root / "issues").exists():
+    while (
+        not render(root, release="--release" in sys.argv)
+        and "--watch" in sys.argv
+        and not (root / "issues").exists()
+    ):
         time.sleep(30)
