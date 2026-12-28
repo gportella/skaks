@@ -642,6 +642,13 @@ class Nova {
            !search_detail::gives_check(board, move);
   }
 
+  bool sparse_endgame() const {
+    // With at most four non-pawn pieces besides the kings, preserve quiet resources.
+    const auto pawns = board.pieces_bb[static_cast<std::size_t>(Piece::wP)] |
+                       board.pieces_bb[static_cast<std::size_t>(Piece::bP)];
+    return popcount_bitboard(board.occupancy[to_index(PieceColor::Both)] & ~pawns) <= 6;
+  }
+
   struct Child {
     int depth, alpha, beta, height, repetition_start;
   };
@@ -662,7 +669,16 @@ class Nova {
     if (stats && cut) stats->other_lmr.probes.fetch_add(1, std::memory_order_relaxed);
     if (!stopped && cut && value > alpha) {
       const auto prior = nodes;
-      value = scout(next);
+      int verify = next;
+      if (height > 1 && !sparse_endgame() && !is_mate_score(value) && !is_mate_score(alpha)) {
+        const int margin = value - alpha;
+        const int reduced = next - cut;
+        if (next >= 3 && margin > 50 + 4 * reduced)
+          ++verify;
+        else if (cut >= 2 && margin <= 5 + reduced)
+          --verify;
+      }
+      value = scout(verify);
       if (stats) {
         stats->other_lmr.researches.fetch_add(1, std::memory_order_relaxed);
         stats->lmr_verify_nodes.fetch_add(nodes - prior, std::memory_order_relaxed);
@@ -835,6 +851,17 @@ class Nova {
       if (late && !PV && history <= 0 && hint &&
           hint->captured_pc != OccupancyType::empty)
         cut = std::min(next - 1, cut + 1);
+
+      if (selective && !gives_check && !protected_move && !extend &&
+          tried >= 3 && next >= 2) {
+        if (quiet && history <= 0 && !improving && tried >= 4 &&
+            next >= 4 && !sparse_endgame())
+          cut = std::min(next - 1, cut + 1);
+        if (!quiet && move.captured_pc != OccupancyType::empty &&
+            move.promo_pc == OccupancyType::empty)
+          cut = std::clamp(policy::reduction(next, tried, 0, false, improving) - 1,
+                           1, next - 1);
+      }
 
       const int value = search_child<PV>({next, alpha, beta, height + 1, restart},
                                          move, chain, tried == 1, cut, stats);
