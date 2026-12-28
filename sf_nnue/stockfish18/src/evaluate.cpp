@@ -56,6 +56,16 @@ Value Eval::evaluate(const Eval::NNUE::Networks&    networks,
                      Eval::NNUE::AccumulatorCaches& caches,
                      int                            optimism) {
 
+    return adjust_rule50(evaluate_before_rule50(networks, pos, accumulators, caches, optimism),
+                         pos.rule50_count());
+}
+
+Value Eval::evaluate_before_rule50(const Eval::NNUE::Networks&    networks,
+                                   const Position&                pos,
+                                   Eval::NNUE::AccumulatorStack&  accumulators,
+                                   Eval::NNUE::AccumulatorCaches& caches,
+                                   int                            optimism) {
+
     assert(!pos.checkers());
 
     bool smallNet           = use_smallnet(pos);
@@ -80,8 +90,12 @@ Value Eval::evaluate(const Eval::NNUE::Networks&    networks,
     int material = 534 * pos.count<PAWN>() + pos.non_pawn_material();
     int v        = (nnue * (77871 + material) + optimism * (7191 + material)) / 77871;
 
+    return v;
+}
+
+Value Eval::adjust_rule50(Value v, int clock) {
     // Damp down the evaluation linearly when shuffling
-    v -= v * pos.rule50_count() / 199;
+    v -= v * clock / 199;
 
     // Guarantee evaluation does not hit the tablebase range
     v = std::clamp(v, VALUE_TB_LOSS_IN_MAX_PLY + 1, VALUE_TB_WIN_IN_MAX_PLY - 1);

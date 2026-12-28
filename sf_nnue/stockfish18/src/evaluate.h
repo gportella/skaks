@@ -51,6 +51,12 @@ Value evaluate(const NNUE::Networks&          networks,
                Eval::NNUE::AccumulatorStack&  accumulators,
                Eval::NNUE::AccumulatorCaches& caches,
                int                            optimism);
+Value evaluate_before_rule50(const NNUE::Networks&          networks,
+                             const Position&                pos,
+                             Eval::NNUE::AccumulatorStack&  accumulators,
+                             Eval::NNUE::AccumulatorCaches& caches,
+                             int                            optimism);
+Value adjust_rule50(Value value, int clock);
 }  // namespace Eval
 
 }  // namespace Stockfish

@@ -124,3 +124,32 @@ python3 "$lab/phases.py" previous/games.pgn release/games.pgn
 ```
 
 The phase summary uses adjacent plies with numerical scores within two pawns for both sides. On set88 the median time per move in the first 15 full moves after book was 233 ms for both engines. Median depths were 12 for Nova and 13 for release. Later in the game both typically spent 50–125 ms per move.
+
+### Faster search challenger
+
+One challenger combined subtree-cost root sorting, 18/40 cp aspiration caps after depth four, tighter extension budgets and an additional reduction on late quiets with weak history behind a TT capture. The last 24 positions from the 48-position suite were excluded from development screening.
+
+| Depth 10 | M2 | M3 | Challenger | Release |
+| --- | ---: | ---: | ---: | ---: |
+| Evaluator calls on development set | 2,089,777 | 1,888,281 | 1,354,999 | 1,110,814 |
+| Move generations on development set | 1,075,862 | 1,031,219 | 714,434 | 700,664 |
+| Total seconds on held-out set | 2.85 | 2.62 | 1.94 | 1.37 |
+| Median time ratio to M2 on held-out set | 1 | 0.90 | 0.61 | 0.50 |
+
+On 40 new opening pairs (challenge.pgn), the challenger scored 12 wins, 56 draws and 12 losses against M3, ending at −0.51 LLR. In competitive positions its median depth was 12 versus 11 for M3 in moves 24–53. Keep M3 as the default. Median speed and total time can tell different stories when a handful of searches are costly.
+
+### Evaluation and build optimization
+
+The optimized build (08b7aaeeb1dd) uses the same search as the SPRT winner (57bd1c6d1a32). It caches Stockfish's blended network value before rule-50 scaling, then reapplies the exact clock adjustment, clamp and conversion for every query. It uses 65,536 entries instead of 16,384, costing an extra 768 KiB per worker on arm64. The network weights are unchanged. The 159 passing tests include comparison with a fresh evaluation at halfmove clocks 0 through 100 for both sides.
+
+On Apple Silicon, the larger pre-adjustment cache alone reduced paired median time to depth 10 by about 2% in two runs. Apple Clang instrumentation PGO with interprocedural optimization alone saved 5–6%. Together they reduced the median by 7.1% on 48 positions and by 6.8% on the 24 excluded from compiler training. All 48 moves, scores and individual node counts matched the SPRT winner (5,325,925 total nodes). Total time fell from 4.70 to 4.38 seconds. The match evidence applies to the original build. The optimized binary has only been checked for search parity and speed.
+
+```sh
+head -24 "$FENS" > training.fen
+sh "$lab/pgo.sh" nova-pgo training.fen
+optimized=nova-pgo/optimized/src/skaks
+python3 "$lab/screen.py" "$FENS" parity.json "$M3" "$optimized"
+python3 "$lab/parity.py" parity.json "$M3" "$optimized" 24
+```
+
+Use Apple Clang and xcrun. Additional CMake options after training.fen can provide local NNUE and dependency directories. Use a fresh build directory per profiling run.

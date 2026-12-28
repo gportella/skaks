@@ -51,6 +51,10 @@ struct EvaluationState {
   int evaluate(const sf::Position& position) {
     // Stockfish's optimism belongs to its search. Use zero in Skaks.
     const int value = sf::Eval::evaluate(*networks, position, accumulators, caches, 0);
+    return convert(position, value);
+  }
+
+  static int convert(const sf::Position& position, int value) {
     // Stockfish 18 UCIEngine::to_cp, using the material model from
     // src/uci.cpp. Skaks uses centipawns for material and pruning margins.
     const int material = position.count<sf::PAWN>() +
@@ -92,26 +96,26 @@ struct NnueAdapter::Impl {
   std::vector<sf::Move> moves;
   std::unique_ptr<EvaluationState> eval;
 
-  // Private to this adapter. Cache only the network evaluation, never a
-  // search bound or a history correction. The full clock matters even
-  // before Stockfish starts adjusting its position key for rule 50.
+  // The network and material blend are independent of the halfmove clock.
+  // Cache that value and always apply Stockfish's rule-50 scaling on read.
   struct CachedEval {
     sf::Key key = 0;
-    int clock = -1;
-    int score = 0;
+    int blended = 0;
+    bool valid = false;
   };
-  static constexpr std::size_t score_count = 1u << 14;
+  static constexpr std::size_t score_count = 1u << 16;
   std::array<CachedEval, score_count> scores{};
 
   int cached_score() {
-    const auto key = position.key();
-    const int clock = position.rule50_count();
+    const auto key = position.state()->key;
     auto& entry = scores[key & (score_count - 1)];
-    if (entry.key == key && entry.clock == clock)
-      return entry.score;
-    const auto score = eval->evaluate(position);
-    entry = {key, clock, score};
-    return score;
+    if (!entry.valid || entry.key != key) {
+      const int score = sf::Eval::evaluate_before_rule50(
+          *networks, position, eval->accumulators, eval->caches, 0);
+      entry = {key, score, true};
+    }
+    const int value = sf::Eval::adjust_rule50(entry.blended, position.rule50_count());
+    return EvaluationState::convert(position, value);
   }
 
   // Skaks permits a longer search stack than Stockfish. Refresh from the

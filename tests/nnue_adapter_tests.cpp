@@ -146,6 +146,21 @@ TEST(NnueAdapterTest, RepeatedPositionUsesExactRule50Clock) {
   }
 }
 
+TEST(NnueAdapterTest, CachedBlendTracksEveryHalfmoveForBothSides) {
+  ensure_nnue_init();
+  NnueAdapter adapter;
+  for (const char* fen : {
+           "q5k1/1Rp2rb1/r1np1npp/3Npp2/2P5/1Q1P2P1/P2NPP1P/2B2RK1 w - - 0 17",
+           "2b2rk1/p2npp1p/1q1p2p1/2p5/3nPP2/R1NP1NPP/1rP2RB1/Q5K1 b - - 0 17"}) {
+    auto board = initial_board(fen);
+    for (int clock = 0; clock <= 100; ++clock) {
+      board.fifty_move_counter = static_cast<decltype(board.fifty_move_counter)>(clock);
+      adapter.reset(board);
+      verify_incremental_matches_refresh(board, adapter);
+    }
+  }
+}
+
 TEST(NnueAdapterTest, Stockfish18CentipawnsAreWhiteRelative) {
   ensure_nnue_init();
   // Stockfish 18 eval with the bundled networks gives +0.50 for White.
