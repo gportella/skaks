@@ -75,6 +75,7 @@ private:
 class MoveOrderingTables {
 public:
   void reset();
+  void age();
   void record_cutoff(const Move* parent, const Move& winner, int depth,
                      std::span<const uint32_t> failed_quiets);
   void record_history(const Move& move, int depth, bool success);

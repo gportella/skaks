@@ -172,3 +172,24 @@ TEST(MoveOrderingHistory, CutoffRewardsWinnerAndPenalizesSearchedQuiets) {
   EXPECT_EQ(tables.history_score(failed), -16);
   EXPECT_EQ(tables.counter_move(parent), 0u);
 }
+
+TEST(MoveOrderingHistory, NewRootAgesBothSignsButKeepsCounterUntilReset) {
+  using namespace chess;
+  MoveOrderingTables tables;
+  const auto parent = make_quiet_move(Square::E2, Square::E4, OccupancyType::wP);
+  const auto winner = make_quiet_move(Square::E7, Square::E5, OccupancyType::bP);
+  const auto failed = make_quiet_move(Square::B8, Square::C6, OccupancyType::bN);
+  const std::array failures{encode_move(failed.from, failed.to, failed.moving_pc,
+                                      failed.captured_pc, failed.promo_pc, failed.flags)};
+  tables.record_cutoff(&parent, winner, 5, failures);
+  tables.age();
+  EXPECT_EQ(tables.history_score(winner), 12);
+  EXPECT_EQ(tables.history_score(failed), -12);
+  EXPECT_EQ(tables.continuation_score(parent, winner), 12);
+  EXPECT_EQ(tables.continuation_score(parent, failed), -12);
+  EXPECT_NE(tables.counter_move(parent), 0u);
+  tables.reset();
+  EXPECT_EQ(tables.counter_move(parent), 0u);
+  EXPECT_EQ(tables.history_score(winner), 0);
+  EXPECT_EQ(tables.continuation_score(parent, failed), 0);
+}

@@ -155,6 +155,15 @@ void MoveOrderingTables::reset() {
   counter_.clear();
 }
 
+// Retain the latest replies, but discount old cutoff evidence between roots.
+void MoveOrderingTables::age() {
+  for (auto& row : history_.entries_)
+    for (auto& value : row) value /= 2;
+  for (auto& piece : continuation_.entries_)
+    for (auto& row : piece)
+      for (auto& value : row) value /= 2;
+}
+
 // Experimental signed gravity updates. Keep the existing depth-squared
 // scale at small depths and damp repeated evidence near the bounds.
 void MoveOrderingTables::record_cutoff(const Move* parent, const Move& winner,

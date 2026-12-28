@@ -84,7 +84,7 @@ struct SearchScratch {
   MoveHistory* history = nullptr;
   KillerTable* killers = nullptr;
   TranspositionTable* tt = nullptr;
-  MoveOrderingTables ordering;
+  MoveOrderingTables* ordering = nullptr;
   NnueAdapter* nnue_adapter = nullptr;
   TimeManager* time_manager = nullptr;
   std::uint64_t root_best_nodes = 0;
@@ -270,6 +270,7 @@ struct LazySmpThread {
   LazySmpContext* context = nullptr;
   std::unique_ptr<NnueAdapter> nnue_adapter = nullptr;
   std::unique_ptr<EvalCorrectionHistory> corr = nullptr;
+  std::unique_ptr<MoveOrderingTables> ordering = std::make_unique<MoveOrderingTables>();
   int id = 0;
 };
 
@@ -340,6 +341,7 @@ class Nova {
   const EvaluatorFn& evaluate;
   std::uint64_t& nodes;
   const int base;
+  int root_depth = 0;
   std::array<std::vector<Move>, limit + 1> line;
   std::span<const uint32_t> excluded;
   std::optional<Move> previous_root;
@@ -435,30 +437,44 @@ class Nova {
     // or another worker has displaced the root entry.
     if (root && !restricted && !hint && previous_root) hint = &*previous_root;
     const bool check = s.nnue_adapter->in_check(board, stm);
-    auto& ordering = s.ordering;
+    auto& ordering = *s.ordering;
     const auto counter = parent ? ordering.counter_move(*parent) : 0U;
     if (!root && !omitted && !hint && depth >= 5 && !check) --depth;
     const bool selective = !PV && !omitted && !check && !is_mate_score(alpha) && !is_mate_score(beta);
     std::optional<int> eval;
+    int raw_eval = 0;
     std::uint64_t pawns = 0, pieces = 0;
     if (!check && !root) {
       pawns = pawn_key(board);
       pieces = nonpawn_key(board);
-      eval = orient_score(stm, evaluate(board, s.nnue_adapter) +
+      raw_eval = evaluate(board, s.nnue_adapter);
+      eval = orient_score(stm, raw_eval +
                                correction_delta(s, stm, parent, pawns, pieces));
     }
     const bool improving = eval && ancestors.grandparent && *eval > *ancestors.grandparent;
-    if (selective && depth <= 7 && *eval - 95 * depth + (improving ? 50 : 0) >= beta) {
-      if (stats) stats->rfp_cutoffs.fetch_add(1, std::memory_order_relaxed);
-      return search_detail::has_move_outside_check(board, stm) ? *eval : 0;
+    // Use a compatible search bound only for pruning. Correction learning
+    // and the comparison with the grandparent require the original estimate.
+    int estimate = eval.value_or(0);
+    if (selective && hit && entry.depth > 0) {
+      const auto flag = orient_tt_flag(stm, entry.flag);
+      const int score = orient_score(stm, TranspositionTable::decode_score(entry.score, ply));
+      if (!is_mate_score(score) &&
+          (flag == TranspositionFlag::Exact ||
+           (flag == TranspositionFlag::LowerBound && score > estimate) ||
+           (flag == TranspositionFlag::UpperBound && score < estimate)))
+        estimate = score;
     }
-    if (selective && parent && *eval >= beta && board.fifty_move_counter < 99 &&
+    if (selective && depth <= 7 && estimate - 95 * depth + (improving ? 50 : 0) >= beta) {
+      if (stats) stats->rfp_cutoffs.fetch_add(1, std::memory_order_relaxed);
+      return search_detail::has_move_outside_check(board, stm) ? estimate : 0;
+    }
+    if (selective && parent && estimate >= beta && *eval >= beta && board.fifty_move_counter < 99 &&
         allow_null_move_outside_check(board, depth, 4)) {
       if (!search_detail::has_move_outside_check(board, stm)) return 0;
       if (stats) stats->null_move_attempts.fetch_add(1, std::memory_order_relaxed);
       const auto undo = make_null_move(board);
       s.nnue_adapter->push_null();
-      const int value = -search<false>(depth - 3 - depth / 4, -beta, 1 - beta,
+      const int value = -search<false>(depth - 3 - depth / 3 - std::min(2, (*eval - beta) / 180), -beta, 1 - beta,
                                        height + 1, ply + 1, nullptr, {});
       s.nnue_adapter->pop_null();
       undo_null_move(board, undo);
@@ -467,6 +483,18 @@ class Nova {
         if (stats) stats->null_move_cutoffs.fetch_add(1, std::memory_order_relaxed);
         return is_mate_score(value) ? beta : value;
       }
+    }
+
+    // A very low static score still needs a tactical check. Search captures
+    // in the scout window and fall back to normal search on any improvement.
+    if (selective && depth <= 2 && !hint && estimate + 240 * depth < alpha) {
+      const auto razor = search_quiescence(board, alpha, beta, stm, evaluate, s,
+                                            nodes, tt, ply, false, raw_eval, &entry);
+      if (!razor) {
+        stopped = true;
+        return 0;
+      }
+      if (*razor <= alpha && !is_mate_score(*razor)) return *razor;
     }
 
     MovePicker moves(board, stm, hint, s.killers, ordering.history_matrix(), ply,
@@ -488,7 +516,10 @@ class Nova {
     // A reduced search of the alternatives can prove the TT move deserves
     // extra depth. The exclusion node cannot reuse or store the full position.
     bool singular = false;
-    if (!root && depth >= 7 && height < 2 * depth && moves.tt_code() &&
+    // Bound the extra plies along a line. Each extension consumes one unit,
+    // while a reduced probe earns room to investigate a forced reply.
+    const int extra = height + depth - root_depth;
+    if (!root && depth >= 7 && extra < 2 && height < 2 * depth && moves.tt_code() &&
         entry.depth >= depth - 3 &&
         orient_tt_flag(stm, entry.flag) != TranspositionFlag::UpperBound) {
       const int score = orient_score(stm, TranspositionTable::decode_score(entry.score, ply));
@@ -498,6 +529,8 @@ class Nova {
                                                height, start, parent, ancestors, moves.tt_code());
         if (stopped) return 0;
         singular = alternative < threshold;
+        // The alternative alone proves a lower bound in this scout window.
+        if (selective && !singular && threshold >= beta) return threshold;
       }
     }
     const int initial = alpha;
@@ -537,7 +570,7 @@ class Nova {
       const bool gives_check = depth >= 2 &&
           s.nnue_adapter->in_check(board, board.side_to_move);
       const bool extend = (singular && code == moves.tt_code()) ||
-                          (gives_check && height < 2 * depth + 8);
+                          (gives_check && extra < 3 && height < 2 * depth + 8);
       const int next = depth - 1 + static_cast<int>(extend);
       const int restart = move_is_irreversible(move) ? ply + 1 : start;
       const AncestorEvaluations chain{eval, ancestors.parent};
@@ -619,6 +652,7 @@ public:
 
   SearchResult run(int depth, int alpha, int beta, int start,
                    std::span<const uint32_t> skip) {
+    root_depth = depth;
     excluded = skip;
     stopped = false;
     outcome = SearchResult::Outcome::InProgress;
@@ -669,6 +703,7 @@ SearchResult search_position(Board& board, SideToMove stm,
   SearchScratch& scratch = *scratch_owner;
   std::unique_ptr<NnueAdapter> nnue_adapter_owner;
   std::unique_ptr<EvalCorrectionHistory> corr_owner;
+  std::unique_ptr<MoveOrderingTables> local_ordering;
   scratch.history = history;
   scratch.killers = &killers;
   scratch.tt = tt;
@@ -683,12 +718,16 @@ SearchResult search_position(Board& board, SideToMove stm,
   scratch.thread = tls_lazy_thread;
   if (scratch.thread) {
     scratch.nnue_adapter = scratch.thread->nnue_adapter.get();
+    scratch.ordering = scratch.thread->ordering.get();
+    scratch.ordering->age();
     scratch.corr = scratch.thread->corr.get();
     if (!scratch.corr) {
       corr_owner = std::make_unique<EvalCorrectionHistory>();
       scratch.corr = corr_owner.get();
     }
   } else {
+    local_ordering = std::make_unique<MoveOrderingTables>();
+    scratch.ordering = local_ordering.get();
     nnue_adapter_owner = std::make_unique<NnueAdapter>(board);
     scratch.nnue_adapter = nnue_adapter_owner.get();
     corr_owner = std::make_unique<EvalCorrectionHistory>();
@@ -1314,6 +1353,7 @@ void SearchWorkers::clear_correction_history() {
   if (impl_) {
     for (auto& thread : impl_->threads) {
       *thread.corr = EvalCorrectionHistory{};
+      thread.ordering->reset();
     }
   }
 }

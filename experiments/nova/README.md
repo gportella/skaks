@@ -87,3 +87,40 @@ python3 "$lab/verify_match.py" release-match "$BOOK2"
 python3 "$lab/verify_match.py" long-match "$LONG"
 python3 "$lab/game_depth.py" first-match/games.pgn release-match/games.pgn
 ```
+
+## Third milestone
+
+The candidate (57bd1c6d1a32) retains each worker's quiet history, continuation history and counter replies across root searches. New searches halve signed history scores. The new-game reset clears both ordering and correction data. Standalone searches still start cold.
+
+The search limits accumulated extensions relative to the root depth. It can cut off on a sufficiently high alternative in singular verification. Compatible non-mate TT bounds influence pruning while correction history still learns against the original evaluation. Null-move reduction varies with depth and surplus. Shallow razoring reuses the raw evaluation and TT probe for a tactical check.
+
+On the first 24 development positions M2 visited 2,433,780 nodes and made 2,089,777 evaluator calls. M3 visited 2,245,174 and made 1,888,281 calls. The median paired time reduction at depth 10 ranged from 13% to 16% across two screens. The one-ply warm-up starts a new game per position, so games provide the main test of history across moves.
+
+### Matched games
+
+All trials used 5+0.05, one thread, 128 MiB hash, Fast Root Search, no opening book after ply 16, reversed colors, six concurrent games, and logistic SPRT 0 versus +20 Elo with boundaries ±2.94. The reference label in the raw log is always Release. Each row is a separate test. The first two sets use unused external openings. Confirmation and the follow-up comparison use different positions from tree/fresh.pgn after excluding earlier positions by EPD.
+
+| Candidate | Reference | Set | W / D / L | Score | LLR |
+| --- | --- | --- | --- | --- | --- |
+| M3 | M2 | set48 | 16 / 57 / 7 | 55.62% | +1.72 |
+| M3 | ChecksNear | set88 | 24 / 54 / 2 | 63.75% | +2.24 |
+| M3 | ChecksNear | fresh | 37 / 59 / 12 | 61.57% | +2.99 |
+
+The independent fresh match crossed +2.94 after 54 completed pairs, favoring +20 over 0 at this clock. An extra unpaired game in the PGN is excluded from the match result. Both input checksums and paired scores were verified. This result is specific to one thread and 5+0.05. The comparison with M2 remains inconclusive.
+
+### Reproduce M3
+
+Use the main checkout's build directory as LABDATA. Keep all engine experiments sequential. The openings script excludes the positions already used in earlier milestones. Each match has a fresh output directory.
+
+```sh
+lab=experiments/nova
+python3 "$lab/openings.py" "$LABDATA/rank" "$LABDATA/tree" books
+export TC=5+0.05
+ROUNDS=40 sh "$lab/match.sh" "$M2" "$M3" books/set48.pgn previous
+ROUNDS=40 sh "$lab/match.sh" "$REF" "$M3" books/set88.pgn release
+ROUNDS=80 sh "$lab/match.sh" "$REF" "$M3" books/fresh.pgn confirm
+python3 "$lab/verify_match.py" confirm books/fresh.pgn
+python3 "$lab/phases.py" previous/games.pgn release/games.pgn
+```
+
+The phase summary uses adjacent plies with numerical scores within two pawns for both sides. On set88 the median time per move in the first 15 full moves after book was 233 ms for both engines. Median depths were 12 for Nova and 13 for release. Later in the game both typically spent 50–125 ms per move.
