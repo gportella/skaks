@@ -158,6 +158,10 @@ per line. Compare changes in paired games before drawing conclusions about stren
 
 ## Search parameter tuning
 
+Start with [search.cpp](src/search.cpp). `search_position` drives iterative deepening, `Nova::search_depth` searches the requested root lines and `Nova::search` explores the tree. [AspirationWindow](include/chess/aspiration_window.hpp) handles retries when a score falls outside the current window.
+
+Nova reads aspiration and quiescence settings from [SearchParams](include/chess/search_params.hpp). Its pruning, reductions and extensions use [search_policy.hpp](include/chess/search_policy.hpp). Older UCI and YAML fields for those heuristics remain available for compatibility. Changing them does not tune Nova.
+
 The Python tuner uses the release NNUE search defaults. The first Optuna trial evaluates that baseline. Select the executable explicitly when comparing versions, since a different Skaks binary may already be on your path.
 
 ```sh
@@ -165,7 +169,7 @@ python3 -m skaks_opt optimize-search --engine build/release/src/skaks \
   --search-nnue --seed 42 --trials 10 --depth 6 --output build/search-trial.yaml
 ```
 
-This command measures search cost. Validate candidate settings in paired games before using them for play. The [SPSA pilot](experiments/signals/lmr_pilot.py) exercises four late move reduction parameters in Fastchess. It requires the opening file from the [drive experiments](experiments/drive/README.md) and a fresh output directory.
+This command measures search cost. Validate candidate settings in paired games before using them for play. The [SPSA pilot](experiments/signals/lmr_pilot.py) targets the earlier search implementation. It requires the opening file from the [drive experiments](experiments/drive/README.md) and a fresh output directory.
 
 ```sh
 PYTHONPATH=. python3 experiments/signals/lmr_pilot.py build/lmr-pilot

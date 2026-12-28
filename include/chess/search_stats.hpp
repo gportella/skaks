@@ -4,8 +4,11 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <iosfwd>
 
 namespace chess {
+
+void report_search_stats(std::ostream& out);
 
 struct LmrStats {
   std::atomic<std::uint64_t> probes{0};

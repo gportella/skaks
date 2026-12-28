@@ -1,3 +1,4 @@
+#include "chess/aspiration_window.hpp"
 #include "chess/search_detail.hpp"
 #include "chess/board.hpp"
 #include "chess/moves.hpp"
@@ -15,6 +16,58 @@
 namespace {
 
 using chess::SideToMove;
+
+using chess::search_detail::AspirationWindow;
+
+TEST(AspirationWindow, StableRetriesKeepTheOppositeBound) {
+  chess::SearchParams params;
+  params.aspiration_window_max = 80;
+  AspirationWindow window(params, 10, 50, true, true);
+  EXPECT_EQ(window.alpha(), 40);
+  EXPECT_EQ(window.beta(), 60);
+  EXPECT_FALSE(window.retrying());
+  EXPECT_TRUE(window.retry(40));
+  EXPECT_TRUE(window.retrying());
+  EXPECT_EQ(window.alpha(), 20);
+  EXPECT_EQ(window.beta(), 60);
+  EXPECT_TRUE(window.retry(65));
+  EXPECT_EQ(window.alpha(), 20);
+  EXPECT_EQ(window.beta(), 105);
+  EXPECT_FALSE(window.retry(30));
+  EXPECT_EQ(window.next_width(7), 80);
+}
+
+TEST(AspirationWindow, RecentersBothBoundsWhenStableRetryIsOff) {
+  chess::SearchParams params;
+  params.aspiration_window_max = 60;
+  AspirationWindow window(params, 20, -50, true, false);
+  EXPECT_TRUE(window.retry(-80));
+  EXPECT_EQ(window.alpha(), -120);
+  EXPECT_EQ(window.beta(), -40);
+  EXPECT_TRUE(window.retry(-40));
+  EXPECT_EQ(window.alpha(), -100);
+  EXPECT_EQ(window.beta(), 20);
+}
+
+TEST(AspirationWindow, MateRetriesOnceWithFullBounds) {
+  chess::SearchParams params;
+  AspirationWindow window(params, 18, 30, true, true);
+  EXPECT_TRUE(window.retry(chess::MATE_VALUE - 3));
+  EXPECT_EQ(window.alpha(), -chess::INF);
+  EXPECT_EQ(window.beta(), chess::INF);
+  EXPECT_FALSE(window.retry(chess::MATE_VALUE));
+}
+
+TEST(AspirationWindow, NoPreviousMoveStartsWideAndSettledWidthsShrink) {
+  chess::SearchParams params;
+  params.aspiration_window_initial = 20;
+  AspirationWindow window(params, 60, 30, false, true);
+  EXPECT_EQ(window.alpha(), -chess::INF);
+  EXPECT_EQ(window.beta(), chess::INF);
+  EXPECT_FALSE(window.retry(50));
+  EXPECT_EQ(window.next_width(2), 60);
+  EXPECT_EQ(window.next_width(3), 30);
+}
 
 TEST(SearchCorrection, BoundsMustProveDirectionOfEvaluationError) {
   using chess::search_detail::informative_correction;
@@ -102,6 +155,11 @@ TEST(SearchChecks, MatchesPlayedMovesAndRestoresPosition) {
            "5k2/8/8/8/8/8/8/4K2R w K - 0 1",     // Castling gives rook check.
            "8/8/8/3k4/8/8/8/KN6 w - - 0 1",      // Knight.
            "8/3k4/8/4P3/8/8/8/K7 w - - 0 1",     // Pawn.
+           "k7/8/8/8/8/8/3p4/7K b - - 0 1",  // Black pawn promotion.
+           "k7/8/8/8/3p4/8/4K3/8 b - - 0 1",  // Black pawn push.
+           "4k3/8/8/8/4B3/8/8/K3R3 w - - 0 1",  // Discovered rook.
+           "7k/8/8/4N3/8/8/8/B5K1 w - - 0 1",  // Discovered bishop.
+           "3k4/8/8/3p4/8/8/3R4/K7 w - - 0 1",  // Checking capture.
            "7k/P7/8/8/8/8/8/K7 w - - 0 1",       // Promotions.
            "7k/8/8/8/8/8/p7/7K b - - 0 1",       // Black promotions.
            "2r2r1k/p5p1/2R1Q2p/3pBn2/3P4/3q4/P5PP/2R3K1 b - - 0 27",
@@ -125,6 +183,28 @@ TEST(SearchChecks, MatchesPlayedMovesAndRestoresPosition) {
       checks += actual;
     }
     EXPECT_GT(checks, 0);
+  }
+
+  // Walk legal positions to exercise blocked rays, captures and both colours.
+  std::uint32_t seed = 193717;
+  for (int game = 0; game < 16; ++game) {
+    auto board = initial_board(kStartFEN);
+    for (int ply = 0; ply < 80; ++ply) {
+      uint16_t count = 0;
+      const auto moves = generate_legal_moves(board, board.side_to_move, count);
+      if (!count) break;
+      for (uint16_t i = 0; i < count; ++i) {
+        auto move = decode_move(moves[i]);
+        const bool predicted = search_detail::gives_check(board, move);
+        const auto undo = make_move(board, move);
+        const bool actual = is_check(board, board.side_to_move);
+        undo_move(board, undo);
+        ASSERT_EQ(predicted, actual) << board_to_fen(board) << " move " << moves[i];
+      }
+      seed = 1664525u * seed + 1013904223u;
+      auto selected = decode_move(moves[seed % count]);
+      (void)make_move(board, selected);
+    }
   }
 }
 

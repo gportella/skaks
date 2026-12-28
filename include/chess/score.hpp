@@ -3,6 +3,7 @@
 #include "chess/defaults.hpp"
 #include "chess/types.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <utility>
 
