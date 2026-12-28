@@ -32,7 +32,7 @@ def elo(p):
     return f"{400 * math.log10(p / (1 - p)):+.0f}"
 
 
-def stats(folder):
+def stats(folder, label=None, reference=None):
     log = read(folder / "match.log")
     by_round = defaultdict(dict)
     flags = 0
@@ -44,7 +44,7 @@ def stats(folder):
             "1/2-1/2",
         } or not part.strip().endswith(h["Result"]):
             continue
-        assert {h["White"], h["Black"]} == {"Nova", folder.name}
+        assert {h["White"], h["Black"]} == {"Nova", reference or folder.name}
         white = h["White"] == "Nova"
         v = {"1-0": 1, "0-1": 0, "1/2-1/2": 0.5}[h["Result"]]
         pair = by_round[int(h["Round"])]
@@ -74,7 +74,7 @@ def stats(folder):
             state += " · checking"
     wdl = " / ".join(str(all_scores.count(v)) for v in (1, 0.5, 0))
     return dict(
-        name=NAMES[folder.name],
+        name=label or NAMES[folder.name],
         games=len(all_scores),
         wdl=wdl,
         score=mean(scores) if scores else None,

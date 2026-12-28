@@ -175,3 +175,17 @@ python3 "$lab/standings.py" new-directory
 ```
 
 Open index.html in the output directory. Final verification checks both colors against the requested opening lines and reconciles the score with Fastchess. The audit flags games with unusual terminations or depth-zero reports. Each input checksum is rechecked at match completion.
+
+## Selectivity trial
+
+This candidate combines narrower aspiration windows and tighter extension budgets with capture ProbCut and reduced-depth quiet futility. In non-PV positions a promising capture must clear a raised threshold in quiescence and again in a reduced scout. A recent refuting TT bound blocks the attempt. Quiet futility uses the expected reduced search depth for late low-history moves. Checks, promotions and protected replies retain their existing quiet pruning exemptions.
+
+All variants passed 159 tests. Matched Release builds without PGO used the same networks and clock-aware cache. The development set used the first 24 positions, followed by a separate check on the remaining 24. Time measurements ran at reduced process priority while the ladder was active and can be noisy.
+
+| Depth 10 | M3 | Windows and reductions | Plus ProbCut | Plus quiet pruning |
+| --- | ---: | ---: | ---: | ---: |
+| Development nodes | 2,245,174 | 1,398,673 | 1,321,965 | 1,280,178 |
+| Held-out nodes | 3,080,751 | — | 2,225,162 | 1,716,104 |
+| Held-out total time | 2.74 s | — | 2.11 s | 1.64 s |
+
+The final candidate changed nine of 24 held-out moves. Compare it directly against M3 before promotion. The separate m5/race match uses m2/reverse.pgn, up to 158 pairs, one concurrent game, 5+0.05, one thread and 128 MiB. Its SPRT is −15 versus +15 Elo. The challenger is named Nova and M3 is named Release in this log. Neither binary replaces the optimized ladder participant. Run results.py with the ladder directory to include the separate trial in results.md.

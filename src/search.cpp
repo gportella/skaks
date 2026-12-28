@@ -439,7 +439,7 @@ class Nova {
     const bool check = s.nnue_adapter->in_check(board, stm);
     auto& ordering = *s.ordering;
     const auto counter = parent ? ordering.counter_move(*parent) : 0U;
-    if (!root && !omitted && !hint && depth >= 5 && !check) --depth;
+    if (!root && !omitted && !hint && depth >= (PV ? 5 : 4) && !check) --depth;
     const bool selective = !PV && !omitted && !check && !is_mate_score(alpha) && !is_mate_score(beta);
     std::optional<int> eval;
     int raw_eval = 0;
@@ -513,13 +513,55 @@ class Nova {
                                 : SearchResult::Outcome::DrawByStalemate;
       return check ? normalize_mate_score(-MATE_VALUE, ply) : 0;
     }
+    // ProbCut: a promising capture must clear a raised threshold twice,
+    // first tactically, then with a reduced scout including quiet replies.
+    // Avoid overriding a recent TT refutation or searching the PV this way.
+    if (selective && depth >= 5 && board.fifty_move_counter < 90 &&
+        beta < MATE_THRESHOLD - 200) {
+      const int margin = improving ? 125 : 165;
+      const int target = beta + margin;
+      const bool refuted = hit && entry.depth >= depth - 3 &&
+          orient_tt_flag(stm, entry.flag) != TranspositionFlag::LowerBound &&
+          orient_score(stm, TranspositionTable::decode_score(entry.score, ply)) < target;
+      if (!refuted) {
+        int probes = 0;
+        for (uint16_t i = 0; i < 4 && probes < 2 && moves.has_move(i); ++i) {
+          const auto code = moves[i];
+          const Move move = decode_move(code);
+          if (move.captured_pc == OccupancyType::empty) {
+            if (code == moves.tt_code()) continue;
+            break;
+          }
+          if (moves.capture_see(i) < std::max(0, target - *eval)) continue;
+          ++probes;
+          const auto undo = make_move(board, move);
+          s.nnue_adapter->push_move(move);
+          auto test = [&](int d) {
+            return -search<false>(d, -target, 1 - target, height + 1, ply + 1,
+                                  &move, {eval, ancestors.parent});
+          };
+          int value = test(0);
+          if (!stopped && value >= target) value = test(depth - 4);
+          s.nnue_adapter->pop_move();
+          undo_move(board, undo);
+          if (stopped) return 0;
+          if (value >= target) {
+            if (tt && !is_mate_score(value)) {
+              tt->store(key, depth - 3, orient_score(stm, value),
+                        orient_tt_flag(stm, TranspositionFlag::LowerBound), move, ply);
+            }
+            return is_mate_score(value) ? beta : value - margin;
+          }
+        }
+      }
+    }
     // A reduced search of the alternatives can prove the TT move deserves
     // extra depth. The exclusion node cannot reuse or store the full position.
     bool singular = false;
     // Bound the extra plies along a line. Each extension consumes one unit,
     // while a reduced probe earns room to investigate a forced reply.
     const int extra = height + depth - root_depth;
-    if (!root && depth >= 7 && extra < 2 && height < 2 * depth && moves.tt_code() &&
+    if (!root && depth >= 7 && extra < 1 && height < 2 * depth && moves.tt_code() &&
         entry.depth >= depth - 3 &&
         orient_tt_flag(stm, entry.flag) != TranspositionFlag::UpperBound) {
       const int score = orient_score(stm, TranspositionTable::decode_score(entry.score, ply));
@@ -548,15 +590,20 @@ class Nova {
                             s.killers->secondary[to_index(ply)] == code));
       const int history = quiet ? ordering.history_score(move) +
           (parent ? ordering.continuation_score(*parent, move) : 0) : 0;
-      if (selective && tried && !protected_move && depth <= 4) {
+      if (selective && tried && !protected_move && depth <= 6) {
         const int cap = (improving ? 5 : 3) + depth * depth / (improving ? 1 : 2);
-        if (quiet && history <= depth * depth && (tried >= cap || *eval + 105 * depth + 60 <= alpha)
+        // Judge quiet futility at the depth the move would actually receive.
+        const int effective = quiet && depth >= 3 && tried >= 2 && history <= 0
+            ? depth - reduction(depth - 1, tried + 1, history, false, improving)
+            : depth;
+        if (quiet && history <= depth * depth &&
+            (tried >= cap || (effective <= 4 && *eval + 105 * effective + 60 <= alpha))
             && !search_detail::gives_check(board, move)) {
           if (stats && tried >= cap) stats->lmp_prunes.fetch_add(1, std::memory_order_relaxed);
           continue;
         }
         if (move.captured_pc != OccupancyType::empty &&
-            move.promo_pc == OccupancyType::empty && moves.capture_see(i) < -65 * depth
+            depth <= 4 && move.promo_pc == OccupancyType::empty && moves.capture_see(i) < -65 * depth
             && !search_detail::gives_check(board, move)) continue;
       }
 
@@ -570,7 +617,8 @@ class Nova {
       const bool gives_check = depth >= 2 &&
           s.nnue_adapter->in_check(board, board.side_to_move);
       const bool extend = (singular && code == moves.tt_code()) ||
-                          (gives_check && extra < 3 && height < 2 * depth + 8);
+                          (gives_check && extra < 2 && height < 2 * depth + 8 &&
+                           (PV || protected_move || tried == 1 || !quiet));
       const int next = depth - 1 + static_cast<int>(extend);
       const int restart = move_is_irreversible(move) ? ply + 1 : start;
       const AncestorEvaluations chain{eval, ancestors.parent};
@@ -580,7 +628,12 @@ class Nova {
       } else {
         const bool late = next >= 2 && tried >= 3 && quiet && !protected_move &&
                           !check && !gives_check && (!root || s.root_lmr);
-        const int cut = late ? reduction(next, tried, history, PV, improving) : 0;
+        int cut = late ? reduction(next, tried, history, PV, improving) : 0;
+        // A late quiet with poor history following a strong capture rarely
+        // changes a scout bound. Verify every improvement at full depth.
+        if (late && !PV && history <= 0 && hint &&
+            hint->captured_pc != OccupancyType::empty)
+          cut = std::min(next - 1, cut + 1);
         auto scout = [&](int n) {
           return -search<false>(n, -alpha - 1, -alpha, height + 1, restart, &move, chain);
         };
@@ -892,6 +945,11 @@ SearchResult search_position(Board& board, SideToMove stm,
       break;
     }
 
+    if (current_depth >= 5 && !multi_pv && !is_mate_score(last_completed_score)) {
+      // Narrow only after the PV and score have settled.
+      const int cap = stable_depths >= 2 ? 18 : 40;
+      aspiration_window = std::min(aspiration_window, cap);
+    }
     excluded_count = static_excluded_count;
     int pv_generated = 0;
     SearchResult depth_best{};
@@ -1103,7 +1161,7 @@ SearchResult search_position(Board& board, SideToMove stm,
       if (depth_best_set) {
         result = depth_best;
       }
-      if (current_depth > 1 && (scratch.time_manager || scratch.root_lmr)) {
+      if (current_depth > 1) {
         const auto& prev = last_completed_result.best_move;
         const auto& next = result.best_move;
         const bool same = prev.from == next.from && prev.to == next.to &&
