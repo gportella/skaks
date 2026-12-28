@@ -1,0 +1,43 @@
+"""Reconcile both colors and compare completed pairs to the Fastchess report."""
+
+from collections import Counter, defaultdict
+from pathlib import Path
+import re
+import sys
+import chess.pgn
+
+
+def games(path):
+    with path.open() as f:
+        while g := chess.pgn.read_game(f):
+            assert not g.errors
+            yield g
+
+
+folder = Path(sys.argv[1])
+openings = [tuple(g.mainline_moves())[:16] for g in games(Path(sys.argv[2]))]
+pairs = defaultdict(dict)
+terminations = Counter()
+for g in games(folder / "games.pgn"):
+    h = g.headers
+    n = int(h["Round"])
+    assert tuple(g.mainline_moves())[:16] == openings[n - 1]
+    assert {h["White"], h["Black"]} == {"Nova", "Release"}
+    white = h["White"] == "Nova"
+    assert white not in pairs[n]
+    terminations[h["Termination"]] += 1
+    pts = {"1-0": 1, "0-1": 0, "1/2-1/2": 0.5}[h["Result"]]
+    pairs[n][white] = pts if white else 1 - pts
+counts = Counter(
+    score for pair in pairs.values() if len(pair) == 2 for score in pair.values()
+)
+log = (folder / "match.log").read_text()
+assert "Finished match" in log
+last = re.findall(r"Games: (\d+), Wins: (\d+), Losses: (\d+), Draws: (\d+)", log)[-1]
+assert tuple(map(int, last)) == (
+    sum(counts.values()),
+    counts[1],
+    counts[0],
+    counts[0.5],
+)
+print(counts, terminations)

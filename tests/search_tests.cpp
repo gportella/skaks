@@ -1038,3 +1038,53 @@ TEST(SearchWorkers, JoinsRootWorkersIfInfoCallbackThrows) {
   EXPECT_EQ(result.searched_depth, params.depth);
   EXPECT_EQ(board.position_key, original);
 }
+
+TEST(NovaSearch, CountsHorizonOnceAndStopsAtExactBudget) {
+  using namespace chess;
+  auto board = initial_board(kStartFEN);
+  const auto original = board_to_fen(board);
+  SearchParameters params{};
+  params.depth = 1;
+  const EvaluatorFn flat = [](const Board&, NnueAdapter*) { return 0; };
+  const auto result = search_position(board, board.side_to_move, params, flat);
+  // One root and 20 legal quiet moves. No captures, checks or scout retries.
+  EXPECT_EQ(result.nodes, 21u);
+  EXPECT_EQ(result.searched_depth, 1);
+  params.depth = 10;
+  params.limits.use_nodes = true;
+  params.limits.node_limit = 22;
+  const auto limited = search_position(board, board.side_to_move, params, flat);
+  EXPECT_EQ(limited.nodes, 22u);
+  EXPECT_EQ(limited.searched_depth, 1);
+  EXPECT_EQ(board_to_fen(board), original);
+}
+
+TEST(NovaSearch, ReplaysPrincipalVariationAfterScoutsAndRetries) {
+  using namespace chess;
+  for (const char* fen : {kStartFEN.data(),
+           "r1bq1rk1/pp2bppp/2n1pn2/2pp4/3P4/2PBPN2/PP1N1PPP/R1BQ1RK1 b - - 0 9"}) {
+    auto board = initial_board(fen);
+    const auto original = board_to_fen(board);
+    TranspositionTable table;
+    SearchParameters params{};
+    params.depth = 5;
+    params.fast_root_search = true;
+    const auto result = search_position(
+        board, board.side_to_move, params,
+        [](const Board& b, NnueAdapter*) { return b.material_score; },
+        nullptr, &table);
+    ASSERT_EQ(board_to_fen(board), original);
+    ASSERT_FALSE(result.principal_variation.empty());
+    EXPECT_EQ(result.principal_variation.front().from, result.best_move.from);
+    EXPECT_EQ(result.principal_variation.front().to, result.best_move.to);
+    EXPECT_EQ(result.principal_variation.size(), static_cast<size_t>(result.pv_length));
+    for (const auto& move : result.principal_variation) {
+      uint16_t count = 0;
+      const auto moves = generate_legal_moves(board, board.side_to_move, count);
+      const auto code = encode_move(move.from, move.to, move.moving_pc, move.captured_pc,
+                                    move.promo_pc, move.flags);
+      ASSERT_NE(std::find(moves.begin(), moves.begin() + count, code), moves.begin() + count);
+      (void)make_move(board, move);
+    }
+  }
+}
