@@ -24,7 +24,10 @@ for g in games(folder / "games.pgn"):
     h = g.headers
     n = int(h["Round"])
     assert tuple(g.mainline_moves())[:16] == openings[n - 1]
-    assert {h["White"], h["Black"]} == {"Nova", "Release"}
+    assert {h["White"], h["Black"]} == {
+        "Nova",
+        sys.argv[3] if len(sys.argv) > 3 else "Release",
+    }
     white = h["White"] == "Nova"
     assert white not in pairs[n]
     terminations[h["Termination"]] += 1

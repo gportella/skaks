@@ -48,6 +48,7 @@ def main():
     save(args.output / "set88.pgn", external[88:128], 40)
     save(args.output / "fresh.pgn", fresh[:80], 80)
     save(args.output / "challenge.pgn", fresh[80:120], 40)
+    save(args.output / "external.pgn", fresh[120:152], 32)
 
 
 if __name__ == "__main__":

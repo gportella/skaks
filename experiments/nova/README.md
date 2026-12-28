@@ -153,3 +153,25 @@ python3 "$lab/parity.py" parity.json "$M3" "$optimized" 24
 ```
 
 Use Apple Clang and xcrun. Additional CMake options after training.fen can provide local NNUE and dependency directories. Use a fresh build directory per profiling run.
+
+## External checks and ranking
+
+The optimized binary scored 34/21/9 W/D/L against Onyx 2.0 on the external set. Its 46/17/1 result against Sable 3.0.0 is unreliable. Sable forfeited three games on time and reported depth zero on 554 plies. The seven pairs with neither signal were 8/5/1. This is post-selection, so it cannot replace the original test. A serial rerun of both affected timeout pairs was 2/1/1 with no warnings of either type. Both original SPRTs ended at +1.79 without a decision.
+
+The diagnostic tools found no rule-50-adjusted DTZ outcome drops on 2,067 moves in five-piece or smaller positions in the three M3 logs and the two external logs, including unpaired games. This screen does not model repetition history. A trial preserving finished root improvements during interrupted iterations changed four of 93 cold replays of 31 loss positions. It changed none at the original node budget. Stockfish 18 rated 24 of 31 replay choices within 20 cp of the best examined candidate at that budget for both variants. This does not support enabling the experiment. Replaying a FEN cold removes history, search state and the original clock.
+
+### Ranking protocol
+
+The ladder uses six independent logistic SPRTs against optimized Nova, comparing −15 to +15 Elo at 5% error settings per match, with a cap of 606 opening pairs. Unlike a promotion test, either direction can win. The first 32 pairs of each match give a common opening sample for a relative ranking anchored at Nova = 0. Opponents do not play one another. Ratings are local to the specified pool and clock. Do not equate any rating with Stockfish's limited-strength UCI setting. Overlapping ranges indicate uncertainty. No family-wise adjustment is applied.
+
+Each game uses one thread, 128 MiB hash, 5 seconds and a 50 ms increment. Three comparisons run at a time with one game per comparison. Sable's Move Overhead is 10 ms, Onyx's book is off and Stockfish 18 uses UCI_LimitStrength with UCI_Elo at its maximum of 3190. The references are Nova M2, ChecksNear, the archived pre-NEON 0.20.10, Onyx 2.0 and Sable 3.0.0 in addition to limited Stockfish. The ranking is separate from previous matches.
+
+Run from build/nova using the frozen local paths in ladder.sh. Python requires python-chess. Use a fresh directory for a new experiment. For an existing run, only refresh the standings after the watcher has exited.
+
+```sh
+lab=source/experiments/nova
+PYTHON=python3 caffeinate -is sh "$lab/run_ladder.sh" new-directory
+python3 "$lab/standings.py" new-directory
+```
+
+Open index.html in the output directory. Final verification checks both colors against the requested opening lines and reconciles the score with Fastchess. The audit flags games with unusual terminations or depth-zero reports. Each input checksum is rechecked at match completion.
