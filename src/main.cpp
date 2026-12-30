@@ -376,7 +376,10 @@ int main(int argc, char** argv) {
     std::vector<std::filesystem::path> attempted_paths;
     auto book_path = chess::polyglot::resolve_book_path(
         cli.options.executable_path, override_path, attempted_paths);
-    if (!book_path) {
+    // A GUI may launch a standalone binary outside the installation tree.
+    // Only an explicitly requested book is mandatory for UCI startup.
+    if (!book_path && (!cli.options.use_uci || cli.options.polyglot_required ||
+                       std::getenv("SKAKS_POLYGLOT_BOOK"))) {
       std::cerr << "Failed to locate Polyglot book.\n";
       if (!attempted_paths.empty()) {
         std::cerr << "Checked paths:\n";
@@ -386,18 +389,20 @@ int main(int argc, char** argv) {
       }
       return EXIT_FAILURE;
     }
-    const bool loaded =
-        chess::polyglot::load_book(book_path->string(), opening_book);
-    if (!loaded) {
-      std::cerr << "Failed to load Polyglot book from " << book_path->string()
-                << "\n";
-      return EXIT_FAILURE;
-    }
-    opening_book_ready = true;
-    opening_book_path = *book_path;
-    if (!cli.options.use_uci) {
-      std::cout << "Polyglot book loaded from " << opening_book_path.string()
-                << "\n";
+    if (book_path) {
+      const bool loaded =
+          chess::polyglot::load_book(book_path->string(), opening_book);
+      if (!loaded) {
+        std::cerr << "Failed to load Polyglot book from " << book_path->string()
+                  << "\n";
+        return EXIT_FAILURE;
+      }
+      opening_book_ready = true;
+      opening_book_path = *book_path;
+      if (!cli.options.use_uci) {
+        std::cout << "Polyglot book loaded from " << opening_book_path.string()
+                  << "\n";
+      }
     }
   }
 

@@ -14,8 +14,6 @@
 
 namespace chess::polyglot {
 
-// Default Polyglot book path
-inline constexpr std::string_view kDefaultPolyglotBookPath = "book/baron30.bin";
 // Entry as stored in memory
 struct Entry {
   uint16_t move;   // Polyglot 16-bit move encoding

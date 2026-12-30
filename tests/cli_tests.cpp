@@ -17,6 +17,16 @@ chess::CliParseResult parse(std::vector<std::string> args) {
   return chess::parse_cli(argc, argv.data());
 }
 
+TEST(CliParseTests, DefaultUciBookIsOptionalButExplicitRequestsAreRequired) {
+  const auto gui = parse({"skaks"});
+  ASSERT_FALSE(gui.parse_error);
+  EXPECT_TRUE(gui.options.use_uci);
+  EXPECT_TRUE(gui.options.polyglot);
+  EXPECT_FALSE(gui.options.polyglot_required);
+  EXPECT_TRUE(parse({"skaks", "--polyglot"}).options.polyglot_required);
+  EXPECT_TRUE(parse({"skaks", "--polyglot-book", "custom.bin"}).options.polyglot_required);
+}
+
 TEST(CliParseTests, PerfClearsCorrectionHistoryUnlessRequested) {
   const auto cold = parse({"skaks", "--perf"});
   ASSERT_FALSE(cold.parse_error) << cold.message;

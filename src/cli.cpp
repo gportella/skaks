@@ -157,6 +157,8 @@ CliParseResult parse_cli(int argc, char** argv) {
     }
 
     result.options.polyglot = !request_no_polyglot;
+    result.options.polyglot_required =
+        request_polyglot || parsed.count("polyglot-book") > 0;
 
     if (parsed.count("polyglot-book") > 0) {
       if (request_no_polyglot) {

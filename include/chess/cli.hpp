@@ -28,6 +28,7 @@ struct CliOptions {
   bool self_play = false;
   bool only_fen = false;
   bool polyglot = false;
+  bool polyglot_required = false;
   std::string polyglot_book_path;
   bool polyglot_book_override = false;
   bool params_override = false;

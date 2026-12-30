@@ -74,7 +74,7 @@ resolve_book_path(std::string_view executable_path,
     const auto candidate = fs::path(env_prefix) /
                            to_path(chess::config::kInstallDatadir) /
                            to_path(chess::config::kPolyglotBookDatadirRelative) /
-                           to_path(kDefaultPolyglotBookPath);
+                           to_path(chess::config::kPolyglotBookRelative);
     if (auto resolved = try_candidate(candidate, attempted_paths)) {
       return resolved;
     }
@@ -94,7 +94,7 @@ resolve_book_path(std::string_view executable_path,
     }
   }
 
-  const fs::path relative_path = to_path(kDefaultPolyglotBookPath);
+  const fs::path relative_path = to_path(chess::config::kPolyglotBookRelative);
   if (!relative_path.empty()) {
     if (auto resolved =
             try_candidate(fs::current_path() / relative_path, attempted_paths)) {
