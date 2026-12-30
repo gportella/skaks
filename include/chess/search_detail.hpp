@@ -102,7 +102,7 @@ inline bool drawn_position(Board& board, SideToMove stm) {
 // king attack ray or knight square. Only a vacated ray can uncover a slider.
 inline bool gives_check(Board& board, const Move& move) {
   const auto enemy = flip_side(board.side_to_move);
-  const auto king = static_cast<std::size_t>(board.king_positions[to_index(enemy)]);
+  const auto king = static_cast<std::uint8_t>(board.king_positions[to_index(enemy)]);
   const auto rays = queen_rays(king);
   const bool special = flag_is_ep(move.flags) || flag_is_castle(move.flags) ||
                        flag_is_long_castle(move.flags);
@@ -110,10 +110,44 @@ inline bool gives_check(Board& board, const Move& move) {
       !(bb_of(move.to) & (rays | KNIGHT_ATTACKS[king]))) {
     return false;
   }
-  const auto undo = make_move(board, move);
-  const bool check = is_check(board, enemy);
-  undo_move(board, undo);
-  return check;
+  if (special) {
+    // Castling and en passant change a third square.
+    const auto undo = make_move(board, move);
+    const bool check = is_check(board, enemy);
+    undo_move(board, undo);
+    return check;
+  }
+
+  const auto from = bb_of(move.from);
+  const auto to = bb_of(move.to);
+  const auto pc = move.promo_pc == OccupancyType::empty ? move.moving_pc
+                                                       : move.promo_pc;
+  const bool white = board.side_to_move == SideToMove::White;
+  if ((pc == OccupancyType::wN || pc == OccupancyType::bN) &&
+      (KNIGHT_ATTACKS[king] & to)) {
+    return true;
+  }
+  if (pc == OccupancyType::wP || pc == OccupancyType::bP) {
+    const auto ahead = white ? to << 8 : to >> 8;
+    const auto attacks = ((ahead & NOT_FILE_A) >> 1) | ((ahead & NOT_FILE_H) << 1);
+    if (attacks & bb_of(king)) {
+      return true;
+    }
+  }
+
+  // Test both the arriving slider and any line opened by its departure.
+  const auto occupied = (board.occupancy[to_index(PieceColor::Both)] & ~from) | to;
+  const auto pieces = [&](Piece w, Piece b) {
+    return board.pieces_bb[static_cast<std::size_t>(white ? w : b)] & ~from;
+  };
+  auto queens = pieces(Piece::wQ, Piece::bQ);
+  auto bishops = pieces(Piece::wB, Piece::bB);
+  auto rooks = pieces(Piece::wR, Piece::bR);
+  if (pc == OccupancyType::wQ || pc == OccupancyType::bQ) queens |= to;
+  if (pc == OccupancyType::wB || pc == OccupancyType::bB) bishops |= to;
+  if (pc == OccupancyType::wR || pc == OccupancyType::bR) rooks |= to;
+  return ((bishops | queens) & bishop_attacks_from(king, occupied)) ||
+         ((rooks | queens) & rook_attacks_from(king, occupied));
 }
 
 // Called only for legal captures that would otherwise fail the SEE threshold.

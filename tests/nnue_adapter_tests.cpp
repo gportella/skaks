@@ -83,6 +83,38 @@ TEST(NnueAdapterTest, IncrementalMatchesRefreshSpecialMoves) {
   run_random_walk(board, adapter, 4, rng);
 }
 
+TEST(NnueAdapterTest, ReplayWithoutAdvancingRootBoard) {
+  ensure_nnue_init();
+  // Replay advances only the adapter. Siblings must not reuse the root's
+  // cache key or halfmove clock, even after an undo.
+  for (const char* fen : {
+           "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 47 30",
+           "r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 47 30",
+           "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 2",
+           "1r6/P6k/8/8/8/8/7K/8 w - - 23 30",
+           "8/7k/8/8/8/8/p6K/1R6 b - - 23 30"}) {
+    Board root = initial_board(fen);
+    Board reference = root;
+    NnueAdapter replay(root);
+    verify_incremental_matches_refresh(root, replay);
+    uint16_t count = 0;
+    const auto moves = generate_legal_moves(reference, reference.side_to_move, count);
+    ASSERT_GT(count, 0);
+    for (unsigned i = 0; i < count; ++i) {
+      const Move move = decode_move(moves[i]);
+      const Undo undo = make_move(reference, move);
+      replay.push_move(move);
+      if (!is_check(reference, reference.side_to_move)) {
+        EXPECT_EQ(evaluate_nnue_stockfish_incremental(replay),
+                  evaluate_nnue_stockfish(reference)) << board_to_fen(reference);
+      }
+      replay.pop_move();
+      undo_move(reference, undo);
+      verify_incremental_matches_refresh(root, replay);
+    }
+  }
+}
+
 TEST(NnueAdapterTest, IncrementalMatchesRefreshAcrossNullMove) {
   ensure_nnue_init();
   Board board = initial_board("r3k2r/ppp1p1pp/8/3pPp2/8/8/PPPP1PPP/R3K2R w KQkq f6 0 3");
@@ -127,6 +159,22 @@ TEST(NnueAdapterTest, CapturePromotionAndRecaptureMatchFresh) {
       ASSERT_TRUE(found);
     }
     verify_incremental_matches_refresh(board, adapter);
+  }
+}
+
+TEST(NnueAdapterTest, CollidingSlotsDoNotReuseAnotherPositionsScore) {
+  ensure_nnue_init();
+  // Both Stockfish 18 evaluation keys index slot 172891 (low 18 bits).
+  const auto a = initial_board(
+      "8/2k2r2/6nR/1p1p4/nPpP2P1/2P2P2/2bB2K1/4R3 b - - 0 52");
+  const auto b = initial_board(
+      "2k5/3b4/3p4/1p1Pp3/1P2P1p1/6P1/3K4/5B2 b - - 0 87");
+  ASSERT_NE(evaluate_nnue_stockfish(a), evaluate_nnue_stockfish(b));
+  NnueAdapter adapter;
+  for (const Board* board : {&a, &b, &a}) {
+    adapter.reset(*board);
+    verify_incremental_matches_refresh(*board, adapter);
+    verify_incremental_matches_refresh(*board, adapter);
   }
 }
 

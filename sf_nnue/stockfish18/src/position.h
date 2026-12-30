@@ -142,6 +142,10 @@ class Position {
                  DirtyThreats&             dts,
                  const TranspositionTable* tt,
                  const SharedHistories*    worker);
+    // Evaluation-only positions in the Skaks adapter. Pair with the usual undo.
+    void start_nnue();
+    void do_nnue_move(Move m, StateInfo& next, DirtyPiece& dp, DirtyThreats& dts);
+    void do_nnue_null(StateInfo& next, int rule50);
     void undo_move(Move m);
     void do_null_move(StateInfo& newSt, const TranspositionTable* tt);
     void do_null_move(StateInfo& newSt, const TranspositionTable& tt) { do_null_move(newSt, &tt); }

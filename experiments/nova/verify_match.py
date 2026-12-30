@@ -18,17 +18,17 @@ def games(path):
 
 folder = Path(sys.argv[1])
 openings = [tuple(g.mainline_moves())[:16] for g in games(Path(sys.argv[2]))]
+reference = sys.argv[3] if len(sys.argv) > 3 else "Release"
+candidate = sys.argv[4] if len(sys.argv) > 4 else "Nova"
+assert candidate != reference
 pairs = defaultdict(dict)
 terminations = Counter()
 for g in games(folder / "games.pgn"):
     h = g.headers
     n = int(h["Round"])
     assert tuple(g.mainline_moves())[:16] == openings[n - 1]
-    assert {h["White"], h["Black"]} == {
-        "Nova",
-        sys.argv[3] if len(sys.argv) > 3 else "Release",
-    }
-    white = h["White"] == "Nova"
+    assert {h["White"], h["Black"]} == {candidate, reference}
+    white = h["White"] == candidate
     assert white not in pairs[n]
     terminations[h["Termination"]] += 1
     pts = {"1-0": 1, "0-1": 0, "1/2-1/2": 0.5}[h["Result"]]

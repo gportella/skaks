@@ -106,6 +106,23 @@ TEST(StaticExchangeEval, SkipsPinnedPawnAndTriesOtherDefenders) {
   EXPECT_EQ(chess::static_exchange_eval(knight, capture), -230);
 }
 
+TEST(StaticExchangeEval, QueenRecaptureUncoversTheCorrectSlider) {
+  const chess::Move capture{
+      static_cast<std::uint16_t>(chess::to_index(chess::Square::C4)),
+      static_cast<std::uint16_t>(chess::to_index(chess::Square::D5)),
+      chess::OccupancyType::wQ, chess::OccupancyType::bP,
+      chess::OccupancyType::empty, 0};
+
+  // Qxd5 Qxd5 Rxd5 wins the pawn unless the queen uncovered another
+  // defender of d5. Exercise both directions of the queen's departure.
+  const auto bare = parse_board("7k/8/3q4/3p4/2Q5/8/8/K2R4 w - - 0 1");
+  const auto file = parse_board("3r3k/8/3q4/3p4/2Q5/8/8/K2R4 w - - 0 1");
+  const auto diagonal = parse_board("6bk/8/4q3/3p4/2Q5/8/8/K2R4 w - - 0 1");
+  EXPECT_EQ(chess::static_exchange_eval(bare, capture), 100);
+  EXPECT_EQ(chess::static_exchange_eval(file, capture), -400);
+  EXPECT_EQ(chess::static_exchange_eval(diagonal, capture), -400);
+}
+
 TEST(StaticExchangeEval, AllowsRecaptureAlongPinRay) {
   const chess::Move capture{
       static_cast<std::uint16_t>(chess::to_index(chess::Square::D4)),

@@ -133,6 +133,23 @@ void find_nnz(const std::int32_t* RESTRICT input,
     }
     count_out = count;
 
+    #elif defined(USE_NEON) && defined(__aarch64__)
+    // Pairwise max folds each 32-bit block into a nonzero 16-bit lane.
+    static_assert(InputDimensions % 8 == 0);
+    constexpr uint16x8_t bits = {1, 2, 4, 8, 16, 32, 64, 128};
+    IndexType count = 0;
+    for (IndexType i = 0; i < InputDimensions; i += 8)
+    {
+        auto lo = vreinterpretq_u16_s32(vld1q_s32(input + i));
+        auto hi = vreinterpretq_u16_s32(vld1q_s32(input + i + 4));
+        auto zero = vceqzq_u16(vpmaxq_u16(lo, hi));
+        unsigned mask = vaddvq_u16(vbicq_u16(bits, zero));
+        auto offsets = vld1q_u16(Lookup.offset_indices[mask]);
+        vst1q_u16(out + count, vaddq_u16(vdupq_n_u16(i), offsets));
+        count += popcount(mask);
+    }
+    count_out = count;
+
     #else
 
     using namespace SIMD;
@@ -271,6 +288,7 @@ class AffineTransformSparseInput {
     #elif defined(USE_NEON_DOTPROD)
         using invec_t  = int8x16_t;
         using outvec_t = int32x4_t;
+        #define vec_add_32 vaddq_s32
         #define vec_set_32(a) vreinterpretq_s8_u32(vdupq_n_u32(a))
         #define vec_add_dpbusd_32 SIMD::dotprod_m128_add_dpbusd_epi32
     #elif defined(USE_NEON)
@@ -285,7 +303,7 @@ class AffineTransformSparseInput {
         // If we're using high-latency dot product instructions, split the accumulators
         // to create 3 separate dependency chains and merge at the end
         constexpr IndexType NumRegs =
-    #if defined(USE_VNNI)
+    #if defined(USE_VNNI) || defined(USE_NEON_DOTPROD)
           3 * NumAccums;
     #else
           NumAccums;
@@ -308,11 +326,11 @@ class AffineTransformSparseInput {
 
         // convince GCC to not do weird pointer arithmetic in the following loop
         const std::int8_t* weights_cp = weights;
-    #if defined(USE_VNNI)
+    #if defined(USE_VNNI) || defined(USE_NEON_DOTPROD)
         for (IndexType k = NumAccums; k < NumRegs; ++k)
-            acc[k] = vec_zero();
+            acc[k] = outvec_t{};
 
-        while (start < end - 2)
+        while (end - start >= 3)
         {
             const std::ptrdiff_t i0  = *start++;
             const std::ptrdiff_t i1  = *start++;

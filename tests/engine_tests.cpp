@@ -4,11 +4,13 @@
 #include "chess/defaults.hpp"
 #include "chess/engine.hpp"
 #include "chess/types_io.hpp"
+#include "chess/zobrist.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cstdint>
 #include <gtest/gtest.h>
+#include <random>
 
 namespace chess {
 Board parse_fen_string(std::string_view fen);
@@ -40,6 +42,111 @@ chess::Board make_board(std::string_view fen) {
 }
 
 } // namespace
+
+TEST(EngineSearch, InterruptedSearchPreservesPlayedLineAndReturnsLegalMove) {
+  using namespace chess;
+  Engine engine;
+  engine.resize_transposition_table_mb(1);
+  engine.init_nnue();
+  std::mt19937 rng(251214);
+  for (int threads : {1, 2}) {
+    engine.set_thread_count(threads);
+    auto board = initial_board(kStartFEN);
+    engine.reset_history(board);
+    for (int ply = 0; ply < 64; ++ply) {
+      SCOPED_TRACE(ply);
+      uint16_t count = 0;
+      const auto moves = generate_legal_moves(board, board.side_to_move, count);
+      if (!count) break;
+      const auto before = board;
+      const auto history = engine.history();
+      SearchParameters params{};
+      params.depth = 12;
+      params.limits.use_nodes = true;
+      params.limits.node_limit = ply % 2 ? 1 : 127;
+      const auto result = engine.search(board, params);
+      const auto& m = result.best_move;
+      const auto code = encode_move(m.from, m.to, m.moving_pc, m.captured_pc,
+                                    m.promo_pc, m.flags);
+      ASSERT_NE(std::find(moves.begin(), moves.begin() + count, code),
+                moves.begin() + count);
+      ASSERT_EQ(engine.history().ply_count, history.ply_count);
+      EXPECT_EQ(engine.history().repetition_start, history.repetition_start);
+      EXPECT_TRUE(std::equal(history.key_history.begin(),
+                             history.key_history.begin() + history.ply_count,
+                             engine.history().key_history.begin()));
+      const auto verify = [&] {
+        EXPECT_EQ(board_to_fen(board), board_to_fen(before));
+        EXPECT_EQ(board.pieces_bb, before.pieces_bb);
+        EXPECT_EQ(board.pieces, before.pieces);
+        EXPECT_TRUE(std::ranges::equal(board.occupancy, before.occupancy));
+        EXPECT_EQ(board.king_positions, before.king_positions);
+        EXPECT_EQ(board.has_castled, before.has_castled);
+        EXPECT_EQ(board.king_captured, before.king_captured);
+        EXPECT_EQ(board.ep_square, before.ep_square);
+        EXPECT_EQ(board.position_key, before.position_key);
+        EXPECT_EQ(board.material_score, before.material_score);
+        EXPECT_EQ(board.pst_midgame_score, before.pst_midgame_score);
+        EXPECT_EQ(board.pst_endgame_score, before.pst_endgame_score);
+        EXPECT_EQ(board.phase, before.phase);
+      };
+      verify();
+      const auto move = decode_move(moves[rng() % count]);
+      const auto undo = make_move(board, move);
+      ASSERT_EQ(board.position_key, compute_position_key(board));
+      undo_move(board, undo);
+      verify();
+      (void)make_move(board, move);
+      engine.record_position(board.position_key, move_is_irreversible(move));
+    }
+  }
+}
+
+TEST(EngineSearch, ParallelTerminalRootsDoNotRetry) {
+  using namespace chess;
+  Engine engine;
+  engine.resize_transposition_table_mb(1);
+  engine.set_thread_count(2);
+  SearchParameters params{};
+  params.depth = 3;
+  auto board = initial_board("7k/6Q1/5K2/8/8/8/8/8 b - - 0 1");
+  testing::internal::CaptureStderr();
+  const auto mate = engine.search(board, params);
+  const auto log = testing::internal::GetCapturedStderr();
+  EXPECT_EQ(mate.outcome, SearchResult::Outcome::Mate);
+  EXPECT_EQ(mate.nodes, 0u);
+  EXPECT_EQ(log.find("SMP fallback"), std::string::npos);
+}
+
+TEST(EngineSearch, LongGamesRetainRecentRepetitionsAndSearchHeadroom) {
+  using namespace chess;
+  Engine engine;
+  engine.resize_transposition_table_mb(1);
+  engine.set_thread_count(2);
+  auto board = initial_board(kStartFEN);
+  engine.reset_history(board);
+  // Cross the old fixed buffer boundary and start a fresh reversible sequence.
+  for (int i = 1; i < MAX_PLY - MAX_PLY / 4 - 4; ++i)
+    engine.record_position(static_cast<uint64_t>(i), i % 60 == 0);
+  engine.record_position(board.position_key, true);
+  for (int i = 1; i <= 8; ++i)
+    engine.record_position(i % 4 ? static_cast<uint64_t>(i % 4) : board.position_key, false);
+  const auto& history = engine.history();
+  EXPECT_LT(history.ply_count, MAX_PLY);
+  EXPECT_EQ(history.ply_count - history.repetition_start, 9);
+  SearchParameters params{};
+  params.depth = 2;
+  const auto draw = engine.search(board, params);
+  EXPECT_EQ(draw.outcome, SearchResult::Outcome::DrawByRepetition);
+  EXPECT_EQ(draw.nodes, 0u);
+
+  // Recording must keep working past the original capacity too.
+  for (int i = 0; i < MAX_PLY; ++i)
+    engine.record_position(static_cast<uint64_t>(i + 1), i % 60 == 0);
+  EXPECT_EQ(history.key_history[static_cast<std::size_t>(history.ply_count - 1)],
+            static_cast<uint64_t>(MAX_PLY));
+  EXPECT_LT(history.ply_count, MAX_PLY);
+}
 
 // TEST(EngineTests, DefaultEvaluationIsZero) {
 //   chess::Engine engine;

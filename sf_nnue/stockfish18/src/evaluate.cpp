@@ -16,6 +16,7 @@
   along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
+#include "chess/search_trace.hpp"
 #include "evaluate.h"
 
 #include <algorithm>
@@ -46,7 +47,13 @@ int Eval::simple_eval(const Position& pos) {
          - pos.non_pawn_material(~c);
 }
 
+#ifdef SKAKS_DISTILL
+// Label the same position with each network independently in the offline tool.
+thread_local bool distill_small = false;
+bool Eval::use_smallnet(const Position&) { return distill_small; }
+#else
 bool Eval::use_smallnet(const Position& pos) { return std::abs(simple_eval(pos)) > 962; }
+#endif
 
 // Evaluate is the evaluator for the outer world. It returns a static evaluation
 // of the position from the point of view of the side to move.
@@ -69,19 +76,23 @@ Value Eval::evaluate_before_rule50(const Eval::NNUE::Networks&    networks,
     assert(!pos.checkers());
 
     bool smallNet           = use_smallnet(pos);
+    SKAKS_NOTE(++(smallNet ? skaks_lab::cost().small : skaks_lab::cost().big));
     auto [psqt, positional] = smallNet ? networks.small.evaluate(pos, accumulators, caches.small)
                                        : networks.big.evaluate(pos, accumulators, caches.big);
 
     Value nnue = (125 * psqt + 131 * positional) / 128;
 
+#ifndef SKAKS_DISTILL
     // Re-evaluate the position when higher eval accuracy is worth the time spent
     if (smallNet && (std::abs(nnue) < 277))
     {
         std::tie(psqt, positional) = networks.big.evaluate(pos, accumulators, caches.big);
         nnue                       = (125 * psqt + 131 * positional) / 128;
+        SKAKS_NOTE(++skaks_lab::cost().big);
         smallNet                   = false;
     }
 
+#endif
     // Blend optimism and eval with nnue complexity
     int nnueComplexity = std::abs(psqt - positional);
     optimism += optimism * nnueComplexity / 476;

@@ -65,16 +65,17 @@ The UCI `seldepth` value tracks the deepest ply reached across iterations, retri
 
 I tried tuning the handcrafted evaluation with piece-square tables, Texel fitting and self-play. Fitting game results better didn’t consistently translate into better play. In an early 954-game Fastchess comparison at 5 seconds plus 100 ms per move, the NNUE build scored 739 wins, 181 losses and 34 draws against the handcrafted build. That result motivated the switch to NNUE.
 
-The Stockfish 18 adapter caches the blended network score before applying the halfmove clock adjustment. Every hit uses the current clock. Each adapter uses 1 MiB for the cache on arm64. See the [speed measurements](experiments/speed/README.md) for time to depth, game results and verification.
+The Stockfish 18 adapter caches the blended network score before applying the halfmove clock adjustment. Every hit uses the current clock. Each adapter holds 262,144 full-key entries in 2 MiB. See the [speed measurements](experiments/speed/README.md) for earlier benchmarks.
 
 CMake checks the two network files in `sf_nnue/` and downloads missing files into the build directory. Set `-Dnnue_dir=/path/to/networks` to supply them locally. Supported AArch64 builds enable NEON by default. To experiment with the handcrafted evaluator, configure with `-DSKAKS_ENABLE_HCE=ON` and run with `--no-nnue --uci`.
 
 ## Versions
 
-The engine reports **0.24.0**. Use `git rev-parse --short HEAD` alongside the engine version when recording benchmarks.
+The engine reports **0.25.0**. Use `git rev-parse --short HEAD` alongside the engine version when recording benchmarks.
 
 | Version | Changes |
 | --- | --- |
+| 0.25.0 | Nova with negative extensions, capture-bound pruning, discounted reverse futility scores, faster check and exchange detection, and a packed NNUE cache. The Stockfish 18 weights are unchanged. |
 | 0.24.0 | [Nova Cut](experiments/nova/README.md) with verified capture ProbCut, adaptive aspiration windows, persistent move ordering and a clock-aware NNUE cache. |
 | 0.23.1 | [Optional Fast Root search](experiments/depth/README.md), sudden-death clock fixes, [Apple silicon NNUE speedup and repeatable benchmarks](experiments/cpuprofile/README.md). |
 | 0.23.0 | Independent-root Lazy SMP, shared transposition bounds, quiescence probe reuse, tuning parameter fixes and an optional [profile-guided build](experiments/profile/README.md). |

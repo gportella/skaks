@@ -14,26 +14,9 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdlib>
-#include <iostream>
-#include <memory>
 #include <stdexcept>
 
 namespace chess {
-
-namespace {
-
-std::atomic<std::uint64_t> g_smp_fallback_count{0};
-
-void log_smp_fallback() {
-  const auto count =
-      g_smp_fallback_count.fetch_add(1, std::memory_order_relaxed) + 1;
-  std::cerr << "[skaks] SMP fallback activated; count=" << count << '\n';
-#ifndef NDEBUG
-  std::abort();
-#endif
-}
-
-} // namespace
 
 Engine::Engine() : history_{} {
   clear_history();
@@ -88,10 +71,7 @@ Engine::SearchSession::SearchSession(Engine& engine, Board& board)
  * @brief Runs a complete search session for the current position.
  *
  * Orchestrates history initialization, evaluator binding, time management,
- * and dispatches either single-threaded or parallel search. Handles SMP
- * fallback when parallel search fails or aborts, aggregates node counts,
- * tracks elapsed time, and restores history state before returning the
- * SearchResult.
+ * and worker dispatch. Tracks elapsed time and restores game history.
  *
  * Used by:
  * - Engine::search() entry point (CLI/UCI/self-play flows)
@@ -147,37 +127,13 @@ SearchResult Engine::SearchSession::run(const SearchParameters& params) {
   }
 
   const auto start = std::chrono::steady_clock::now();
-  SearchResult result{};
-  const int worker_count = std::max(engine.thread_count(), 1);
-
-  if (worker_count <= 1) {
-    // Keep the coordinator's NNUE storage warm even without helper threads.
-    result = engine.workers_.run(board, board.side_to_move, work_params,
-                                 evaluator, &history, &tt, repetition_start, 0);
-  } else {
-    std::shared_ptr<std::atomic<bool>> shared_abort_owner;
-    if (!work_params.abort_flag) {
-      shared_abort_owner = std::make_shared<std::atomic<bool>>(false);
-      work_params.abort_flag = shared_abort_owner.get();
-    }
-
-    const int helper_threads = worker_count - 1;
-    result = engine.workers_.run(board, board.side_to_move, work_params,
-                                 evaluator, &history, &tt, repetition_start,
-                                 helper_threads);
-
-    const bool needs_fallback =
-        result.best_move.moving_pc == OccupancyType::empty || result.aborted;
-    if (needs_fallback) {
-      log_smp_fallback();
-      SearchResult fallback =
-          search_position(board, board.side_to_move, work_params, evaluator,
-                          &history, &tt, repetition_start);
-      fallback.nodes += result.nodes;
-      result = std::move(fallback);
-      result.aborted = false;
-    }
-  }
+  // The coordinator already supplies a legal move on interruption. A missing
+  // move can be a terminal position or an exhausted root exclusion list;
+  // searching it again would discard the worker result and repeat the work.
+  const int helpers = std::max(engine.thread_count() - 1, 0);
+  auto result = engine.workers_.run(board, board.side_to_move, work_params,
+                                    evaluator, &history, &tt, repetition_start,
+                                    helpers);
 
   const auto end = std::chrono::steady_clock::now();
   const auto elapsed =
@@ -213,11 +169,19 @@ void Engine::reset_history(const Board& board) {
 }
 
 void Engine::record_position(std::uint64_t key, bool irreversible) {
-  if (history_.ply_count < static_cast<int>(history_.key_history.size())) {
-    const auto idx = static_cast<std::size_t>(history_.ply_count);
-    history_.key_history[idx] = key;
-    ++history_.ply_count;
+  // Absolute ply also indexes the search stack and encodes mate distances.
+  // Leave a quarter of the buffer for search. Keep more than the entire
+  // 75-move window, even if the last irreversible move predates it.
+  constexpr int reserve = MAX_PLY / 4;
+  static_assert(reserve > 150);
+  if (history_.ply_count >= MAX_PLY - reserve) {
+    const int drop = history_.ply_count - reserve;
+    auto& keys = history_.key_history;
+    std::copy_n(keys.begin() + drop, reserve, keys.begin());
+    history_.ply_count = reserve;
+    history_.repetition_start = std::max(0, history_.repetition_start - drop);
   }
+  history_.key_history[static_cast<std::size_t>(history_.ply_count++)] = key;
   if (irreversible) {
     history_.repetition_start = std::max(history_.ply_count - 1, 0);
   }

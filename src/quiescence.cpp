@@ -1,3 +1,4 @@
+#include "chess/search_trace.hpp"
 #include "chess/quiescence.hpp"
 
 #include "chess/attack_masks.hpp"
@@ -57,6 +58,7 @@ std::optional<int> quiescence_impl(
        budget.stop_requested(budget.context, nodes))) {
     return std::nullopt;
   }
+  SKAKS_NOTE(++skaks_lab::cost().qnodes);
   ++nodes;
 
   if (max_ply && ply > *max_ply) {

@@ -27,7 +27,13 @@ inline constexpr int internal_reduction_depth(bool pv) { return pv ? 5 : 4; }
 
 inline constexpr bool reverse_futility(int depth, int estimate, int beta,
                                        bool improving) {
-  return depth <= 7 && estimate - 95 * depth + (improving ? 50 : 0) >= beta;
+  return depth <= 7 && estimate - 85 * depth + (improving ? 50 : 0) >= beta;
+}
+
+// A static cutoff only needs to clear beta. Discount its unsearched
+// surplus so an ancestor does not treat the whole estimate as verified.
+inline constexpr int reverse_futility_score(int estimate, int beta) {
+  return beta + (estimate - beta) / 3;
 }
 
 inline constexpr int null_search_depth(int depth, int surplus) {

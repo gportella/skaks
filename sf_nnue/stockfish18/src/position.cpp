@@ -993,6 +993,98 @@ void Position::do_move(Move                      m,
     assert(!(dp.add_sq != SQ_NONE) ^ (m.type_of() == PROMOTION || m.type_of() == CASTLING));
 }
 
+// Strip rights from the freshly initialized FEN key exactly once.
+void Position::start_nnue() {
+    st->key ^= Zobrist::castling[st->castlingRights];
+    if (st->epSquare != SQ_NONE)
+        st->key ^= Zobrist::enpassant[file_of(st->epSquare)];
+}
+
+// Skaks owns legality, repetition and search hashes. This path
+// maintains only the board and threat deltas read by NNUE, checkers, and the
+// state needed by undo_move(). Never feed these positions to Stockfish search.
+void Position::do_nnue_move(Move m, StateInfo& next, DirtyPiece& dp, DirtyThreats& dts) {
+    const Color us = sideToMove, them = ~us;
+    const Square from = m.from_sq();
+    Square to = m.to_sq();
+    const Piece pc = piece_on(from);
+    const bool ep = m.type_of() == EN_PASSANT;
+
+    next.previous = st;
+    next.nonPawnMaterial[WHITE] = st->nonPawnMaterial[WHITE];
+    next.nonPawnMaterial[BLACK] = st->nonPawnMaterial[BLACK];
+    next.capturedPiece = NO_PIECE;
+    // undo_move checks the previous EP target in assertion builds.
+    next.epSquare = type_of(pc) == PAWN && (int(from) ^ int(to)) == 16
+                  ? to - pawn_push(us) : SQ_NONE;
+    st = &next;
+    ++gamePly;
+
+    dp.pc = pc;
+    dp.from = from;
+    dp.to = to;
+    dp.add_sq = dp.remove_sq = SQ_NONE;
+    dts.us = us;
+    dts.prevKsq = square<KING>(us);
+    dts.threatenedSqs = dts.threateningSqs = 0;
+
+    if (m.type_of() == CASTLING) {
+        Square rookFrom, rookTo;
+        do_castling<true>(us, from, to, rookFrom, rookTo, &dts, &dp);
+    } else {
+        const Square victim = ep ? to - pawn_push(us) : to;
+        const Piece captured = piece_on(victim);
+        if (captured != NO_PIECE) {
+            st->capturedPiece = dp.remove_pc = captured;
+            dp.remove_sq = victim;
+            if (type_of(captured) != PAWN)
+                st->nonPawnMaterial[them] -= PieceValue[captured];
+        }
+        // Preserve the order of Stockfish's threat removals and additions.
+        if (ep)
+            remove_piece(victim, &dts);
+        if (captured != NO_PIECE && !ep) {
+            remove_piece(from, &dts);
+            swap_piece(to, pc, &dts);
+        } else
+            move_piece(from, to, &dts);
+        if (m.type_of() == PROMOTION) {
+            dp.add_pc = make_piece(us, m.promotion_type());
+            dp.add_sq = to;
+            dp.to = SQ_NONE;
+            swap_piece(to, dp.add_pc, &dts);
+            st->nonPawnMaterial[us] += PieceValue[dp.add_pc];
+        }
+    }
+    // NNUE depends on piece placement and side, not castling or EP rights.
+    // The dirty list also covers rook relocation, promotions and EP victims.
+    Key key = st->previous->key ^ Zobrist::side ^ Zobrist::psq[pc][from];
+    if (dp.to != SQ_NONE)
+        key ^= Zobrist::psq[pc][dp.to];
+    if (dp.remove_sq != SQ_NONE)
+        key ^= Zobrist::psq[dp.remove_pc][dp.remove_sq];
+    if (dp.add_sq != SQ_NONE)
+        key ^= Zobrist::psq[dp.add_pc][dp.add_sq];
+    st->key = key;
+    st->rule50 = type_of(pc) == PAWN || st->capturedPiece != NO_PIECE
+               ? 0 : st->previous->rule50 + 1;
+    dts.ksq = square<KING>(us);
+    sideToMove = them;
+    st->checkersBB = attackers_to(square<KING>(them)) & pieces(us);
+}
+
+void Position::do_nnue_null(StateInfo& next, int rule50) {
+    assert(!checkers());
+    next.previous = st;
+    next.nonPawnMaterial[WHITE] = st->nonPawnMaterial[WHITE];
+    next.nonPawnMaterial[BLACK] = st->nonPawnMaterial[BLACK];
+    next.epSquare = SQ_NONE;
+    next.checkersBB = 0;
+    next.rule50 = rule50;
+    next.key = st->key ^ Zobrist::side;
+    st = &next;
+    sideToMove = ~sideToMove;
+}
 
 // Unmakes a move. When it returns, the position should
 // be restored to exactly the same state as before the move was made.

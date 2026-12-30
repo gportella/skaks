@@ -1,3 +1,4 @@
+#include "chess/search_trace.hpp"
 #include "chess/nnue_sf.hpp"
 #include "../probe.h"
 
@@ -98,24 +99,31 @@ struct NnueAdapter::Impl {
 
   // The network and material blend are independent of the halfmove clock.
   // Cache that value and always apply Stockfish's rule-50 scaling on read.
-  struct CachedEval {
-    sf::Key key = 0;
-    int blended = 0;
-    bool valid = false;
-  };
-  static constexpr std::size_t score_count = 1u << 16;
-  std::array<CachedEval, score_count> scores{};
+  // The index supplies 18 key bits. The other 46, a valid bit and a
+  // signed score fit in one word: 262,144 full-key entries in 2 MiB.
+  static constexpr sf::Key score_count = 1u << 18;
+  static constexpr sf::Key valid = score_count / 2;
+  static constexpr sf::Key tag_mask = ~(valid - 1);
+  static constexpr int bias = static_cast<int>(valid / 2);
+  std::array<sf::Key, score_count> scores{};
 
   int cached_score() {
     const auto key = position.state()->key;
     auto& entry = scores[key & (score_count - 1)];
-    if (!entry.valid || entry.key != key) {
-      const int score = sf::Eval::evaluate_before_rule50(
+    const auto tag = (key & tag_mask) | valid;
+    const bool hit = (entry & tag_mask) == tag;
+    int score = static_cast<int>(entry & (valid - 1)) - bias;
+    if (!hit) {
+      score = sf::Eval::evaluate_before_rule50(
           *networks, position, eval->accumulators, eval->caches, 0);
-      entry = {key, score, true};
+      // Outliers are still evaluated exactly; never clip scores to fit.
+      if (score >= -bias && score < bias)
+        entry = tag | static_cast<sf::Key>(score + bias);
     }
-    const int value = sf::Eval::adjust_rule50(entry.blended, position.rule50_count());
-    return EvaluationState::convert(position, value);
+    const int value = sf::Eval::adjust_rule50(score, position.rule50_count());
+    const int cp = EvaluationState::convert(position, value);
+    SKAKS_NOTE(skaks_lab::score(cp, hit));
+    return cp;
   }
 
   // Skaks permits a longer search stack than Stockfish. Refresh from the
@@ -142,6 +150,7 @@ void NnueAdapter::reset(const Board& board) {
     impl.eval = std::make_unique<EvaluationState>();
   impl.eval->accumulators.reset();
   impl.position.set(board_to_fen(board), false, &impl.states.front());
+  impl.position.start_nnue();
 }
 
 bool NnueAdapter::in_check(const Board& board, SideToMove stm) const {
@@ -157,11 +166,12 @@ void NnueAdapter::push_move(const Move& move) {
   auto& impl = *impl_;
   if (!impl.eval)
     return;
+  SKAKS_NOTE(skaks_lab::push(skaks_lab::Push, encode_move(move.from, move.to, move.moving_pc, move.captured_pc, move.promo_pc, move.flags)));
   const auto translated = translate(move);
   if (impl.can_push()) {
     auto [piece, threats] = impl.eval->accumulators.push();
-    impl.position.do_move(translated, impl.states[impl.moves.size() + 1],
-                          impl.position.gives_check(translated), piece, threats, nullptr, nullptr);
+    impl.position.do_nnue_move(translated, impl.states[impl.moves.size() + 1],
+                               piece, threats);
   }
   impl.moves.push_back(translated);
 }
@@ -170,10 +180,10 @@ void NnueAdapter::push_null() {
   auto& impl = *impl_;
   if (!impl.eval)
     return;
+  SKAKS_NOTE(skaks_lab::push(skaks_lab::Null, impl.board->fifty_move_counter));
   if (impl.can_push()) {
     auto& state = impl.states[impl.moves.size() + 1];
-    impl.position.do_null_move(state, nullptr);
-    state.rule50 = impl.board->fifty_move_counter;
+    impl.position.do_nnue_null(state, impl.board->fifty_move_counter);
   }
   impl.moves.push_back(sf::Move::null());
 }
@@ -182,6 +192,7 @@ void NnueAdapter::pop_move() {
   auto& impl = *impl_;
   if (impl.moves.empty())
     return;
+  SKAKS_NOTE(skaks_lab::pop());
   const auto move = impl.moves.back();
   impl.moves.pop_back();
   if (!impl.can_push())

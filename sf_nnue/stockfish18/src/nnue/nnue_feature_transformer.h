@@ -347,6 +347,15 @@ class FeatureTransformer {
                     const vec_t acc1a = vec_add_16(in1[j * 2 + 0], tin1[j * 2 + 0]);
                     const vec_t acc1b = vec_add_16(in1[j * 2 + 1], tin1[j * 2 + 1]);
 
+    #if defined(USE_NEON) && defined(__aarch64__)
+                    // Threat features clip both inputs to [0, 255]. Narrowing with
+                    // saturation implements both clamps before unsigned multiplication.
+                    const auto pa = vmull_u8(vqmovun_s16(acc0a), vqmovun_s16(acc1a));
+                    const auto pb = vmull_u8(vqmovun_s16(acc0b), vqmovun_s16(acc1b));
+                    // Take bits 9..15 of each product, preserving the original order.
+                    const auto hi = vshrn_high_n_u16(vshrn_n_u16(pa, 8), pb, 8);
+                    out[j] = vreinterpretq_s16_u8(vshrq_n_u8(hi, 1));
+    #else
                     const vec_t sum0a =
                       vec_slli_16(vec_max_16(vec_min_16(acc0a, One), Zero), shift);
                     const vec_t sum0b =
@@ -358,6 +367,7 @@ class FeatureTransformer {
                     const vec_t pb = vec_mulhi_16(sum0b, sum1b);
 
                     out[j] = vec_packus_16(pa, pb);
+    #endif
                 }
             }
             else

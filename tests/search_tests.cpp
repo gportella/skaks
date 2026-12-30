@@ -5,6 +5,7 @@
 #include "chess/quiescence.hpp"
 #include "chess/search.hpp"
 #include "chess/search_params.hpp"
+#include "chess/search_policy.hpp"
 #include "chess/transposition_table.hpp"
 #include "chess/types_io.hpp"
 
@@ -100,6 +101,17 @@ TEST(SearchPruning, MobilityBeforeEarlyCutoffsRespectsPinsAndStalemate) {
     EXPECT_EQ(search_detail::has_move_outside_check(board, stm), expected);
     EXPECT_EQ(board_to_fen(board), before);
   }
+}
+
+TEST(SearchPruning, StaticCutoffDiscountsOnlyTheSurplusAboveBeta) {
+  using namespace chess::search_policy;
+  EXPECT_FALSE(reverse_futility(2, 169, 0, false));
+  EXPECT_TRUE(reverse_futility(2, 170, 0, false));
+  EXPECT_TRUE(reverse_futility(2, 120, 0, true));
+  EXPECT_FALSE(reverse_futility(8, 900, 0, true));
+  EXPECT_EQ(reverse_futility_score(171, 0), 57);
+  EXPECT_EQ(reverse_futility_score(-29, -200), -143);
+  EXPECT_EQ(reverse_futility_score(101, 100), 100);
 }
 
 TEST(SearchPruning, DepthSlopesPreserveBaselineAndShallowRules) {

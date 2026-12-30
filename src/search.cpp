@@ -1,3 +1,4 @@
+#include "chess/search_trace.hpp"
 #include "chess/search.hpp"
 #include "chess/aspiration_window.hpp"
 #include "chess/search_policy.hpp"
@@ -480,7 +481,10 @@ class Nova {
     auto* h = s.history;
     if (!h || ply >= MAX_PLY) return false;
     h->key_history[to_index(ply)] = board.position_key;
-    for (int i = ply - 2, count = 0; i >= start; i -= 2) {
+    // Both sides must move out and back. Null moves reset start, so an
+    // actual threefold needs at least eight reversible plies.
+    if (ply - start < 8) return false;
+    for (int i = ply - 4, count = 0; i >= start; i -= 2) {
       if (h->key_history[to_index(i)] == board.position_key && ++count == 2)
         return true;
     }
@@ -531,13 +535,16 @@ class Nova {
     }
     if (policy::reverse_futility(depth, estimate, beta, improving)) {
       if (stats) stats->rfp_cutoffs.fetch_add(1, std::memory_order_relaxed);
-      return search_detail::has_move_outside_check(board, stm) ? estimate : 0;
+      return search_detail::has_move_outside_check(board, stm)
+                 ? policy::reverse_futility_score(estimate, beta)
+                 : 0;
     }
     if (parent && estimate >= beta && eval >= beta &&
         board.fifty_move_counter < policy::null_clock_limit &&
         allow_null_move_outside_check(board, depth, policy::null_min_depth)) {
       if (!search_detail::has_move_outside_check(board, stm)) return 0;
       if (stats) stats->null_move_attempts.fetch_add(1, std::memory_order_relaxed);
+      SKAKS_PHASE(null_scope, null_move);
       const auto undo = make_null_move(board);
       s.nnue_adapter->push_null();
       const int reduced = policy::null_search_depth(depth, eval - beta);
@@ -555,6 +562,7 @@ class Nova {
     // A very low static score still needs a tactical check. Search captures
     // in the scout window and fall back to normal search on any improvement.
     if (!hint && policy::razor(depth, estimate, alpha)) {
+      SKAKS_PHASE(razor_scope, razor);
       const auto razor = search_quiescence(board, alpha, beta, stm, evaluate, s,
                                             nodes, s.tt, ply, false, raw_eval, &entry);
       if (!razor) {
@@ -597,6 +605,7 @@ class Nova {
       ++probes;
       const auto undo = make_move(board, move);
       s.nnue_adapter->push_move(move);
+      SKAKS_PHASE(probcut_scope, probcut);
       auto test = [&](int d) {
         return -search<false>(d, -target, 1 - target, height + 1, ply + 1,
                               &move, chain);
@@ -655,13 +664,20 @@ class Nova {
     if (PV && first)
       return -search<true>(next, -beta, -alpha, height, restart, &move, chain);
 
+    int value;
     auto scout = [&](int n) {
       return -search<false>(n, -alpha - 1, -alpha, height, restart, &move, chain);
     };
-    int value = scout(next - cut);
+    {
+#ifdef SKAKS_TRACE
+      skaks_lab::Scope scout_scope(cut ? skaks_lab::reduced : skaks_lab::scout);
+#endif
+      value = scout(next - cut);
+    }
     if (stats && cut) stats->other_lmr.probes.fetch_add(1, std::memory_order_relaxed);
     if (!stopped && cut && value > alpha) {
       const auto prior = nodes;
+      SKAKS_PHASE(retry_scope, verification);
       value = scout(next);
       if (stats) {
         stats->other_lmr.researches.fetch_add(1, std::memory_order_relaxed);
@@ -670,6 +686,7 @@ class Nova {
     }
     if (!stopped && PV && value > alpha && value < beta) {
       if (stats) stats->pvs_researches.fetch_add(1, std::memory_order_relaxed);
+      SKAKS_PHASE(full_scope, retry);
       value = -search<true>(next, -beta, -alpha, height, restart, &move, chain);
     }
     return value;
@@ -694,22 +711,20 @@ class Nova {
       if (const auto bound = search_detail::mate_distance_cutoff(alpha, beta, ply))
         return *bound;
       if (search_detail::drawn_position(board, stm)) return 0;
-    }
-    if (repeated(ply, start)) {
-      if (root) outcome = SearchResult::Outcome::DrawByRepetition;
-      return -REPETITION_PENALTY;
-    }
-    if (!root) {
+      // prepare_root already checked the game history before iteration one.
+      if (repeated(ply, start)) return -REPETITION_PENALTY;
       const auto tb = syzygy::probe_wdl(board);
       if (tb.available) return tb.score;
     }
     // Quiescence owns the horizon node, including its TT lookup and node count.
     if (depth <= 0 || height >= limit) {
+      SKAKS_NOTE(++skaks_lab::cost().handoffs);
       const auto score = search_quiescence(board, alpha, beta, stm, evaluate,
                                            s, nodes, tt, ply, PV);
       if (!score) stopped = true;
       return score ? normalize_mate_score(*score, ply) : 0;
     }
+    SKAKS_NOTE(++skaks_lab::cost().nodes);
     ++nodes;
     const auto key = search_detail::tt_key(board);
     TranspositionEntry entry{};
@@ -736,6 +751,18 @@ class Nova {
       --depth;
     const bool selective = !PV && !omitted && !root && !check &&
                            !is_mate_score(alpha) && !is_mate_score(beta);
+    // At a scout node a deep enough capture bound can stand in for ProbCut.
+    // Use the larger margin since we haven't evaluated "improving" yet.
+    if (selective && hint && hint->captured_pc != OccupancyType::empty &&
+        depth >= policy::probcut::min_depth &&
+        board.fifty_move_counter < policy::probcut::clock_limit &&
+        entry.depth >= depth - policy::probcut::tt_slack &&
+        orient_tt_flag(stm, entry.flag) == TranspositionFlag::LowerBound) {
+      const int bound = orient_score(
+          stm, TranspositionTable::decode_score(entry.score, ply));
+      if (!is_mate_score(bound) && bound >= beta + policy::probcut::margin(false))
+        return beta;
+    }
     std::optional<int> eval;
     int raw_eval = 0;
     std::uint64_t pawns = 0, pieces = 0;
@@ -778,7 +805,7 @@ class Nova {
 
     // A reduced search of the alternatives can prove the TT move deserves
     // extra depth. The exclusion node cannot reuse or store the full position.
-    bool singular = false;
+    int tt_extension = 0;
     // Bound the extra plies along a line. Each extension consumes one unit,
     // while a reduced probe earns room to investigate a forced reply.
     const int extra = height + depth - root_depth;
@@ -788,12 +815,19 @@ class Nova {
       const int score = orient_score(stm, TranspositionTable::decode_score(entry.score, ply));
       if (!is_mate_score(score)) {
         const int threshold = score - policy::singular_margin_per_ply * depth;
+        SKAKS_PHASE(singular_scope, singular);
         const int alternative = search<false>((depth - 1) / 2, threshold - 1, threshold,
                                                height, start, parent, ancestors, moves.tt_code());
         if (stopped) return 0;
-        singular = alternative < threshold;
-        // The alternative alone proves a lower bound in this scout window.
-        if (selective && !singular && threshold >= beta) return threshold;
+        if (alternative < threshold) {
+          tt_extension = 1;
+        } else if (selective && threshold >= beta) {
+          // The alternative alone clears this scout window.
+          return threshold;
+        } else if (selective && score >= beta) {
+          // Another move came close: spend one less ply on the TT move.
+          tt_extension = -1;
+        }
       }
     }
     const int initial = alpha;
@@ -824,10 +858,12 @@ class Nova {
       s.nnue_adapter->push_move(move);
       const bool gives_check = depth >= 2 &&
           s.nnue_adapter->in_check(board, board.side_to_move);
-      const bool extend = (singular && code == moves.tt_code()) ||
-                          (gives_check && policy::allow_check_extension(height, depth, extra) &&
-                           (PV || protected_move || tried == 1 || !quiet));
-      const int next = depth - 1 + static_cast<int>(extend);
+      const bool extend_check =
+          gives_check && policy::allow_check_extension(height, depth, extra) &&
+          (PV || protected_move || tried == 1 || !quiet);
+      const int extension =
+          extend_check ? 1 : (code == moves.tt_code() ? tt_extension : 0);
+      const int next = depth - 1 + extension;
       const int restart = move_is_irreversible(move) ? ply + 1 : start;
       const bool late = policy::late_move(next, tried) && quiet && !protected_move &&
                         !check && !gives_check && (!root || s.root_lmr);
@@ -936,6 +972,7 @@ public:
         const auto probe_start = nodes;
         // The root driver and its callbacks use White-relative scores.
         const auto [lower, upper] = orient_window(stm, window.alpha(), window.beta());
+        SKAKS_PHASE(root_scope, root_phase(window.retrying()));
         result = run(depth, lower, upper, repetition_start,
                      std::span(root.excluded).first(count));
         result.score = orient_score(stm, result.score);
@@ -1248,6 +1285,11 @@ SearchResult SearchWorkers::run(Board& board, SideToMove stm,
                                 const EvaluatorFn& evaluator,
                                 MoveHistory* history, TranspositionTable* tt,
                                 int repetition_start, int helpers) {
+#ifdef SKAKS_TRACE
+  if (helpers > 0) {
+    throw std::invalid_argument("Search tracing requires one thread");
+  }
+#endif
   // A zero-helper pool owns reusable coordinator state but starts no threads.
   if (helpers < 0) {
     return search_position(board, stm, params, evaluator, history, tt,
