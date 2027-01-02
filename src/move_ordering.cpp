@@ -1,4 +1,5 @@
 #include "chess/move_ordering.hpp"
+#include "chess/search_policy.hpp"
 
 #include <algorithm>
 
@@ -164,16 +165,14 @@ void MoveOrderingTables::age() {
       for (auto& value : row) value /= 2;
 }
 
-// Experimental signed gravity updates. Keep the existing depth-squared
-// scale at small depths and damp repeated evidence near the bounds.
+// Signed gravity updates damp repeated evidence near the bounds.
 void MoveOrderingTables::record_cutoff(const Move* parent, const Move& winner,
                                        int depth, std::span<const uint32_t> failed_quiets) {
   if (depth <= 0) {
     return;
   }
   constexpr int limit = 16384;
-  const int d = std::min(depth, 128);
-  const int magnitude = d * d;
+  const int magnitude = search_policy::history_bonus(depth);
   auto learn = [&](const Move& move, int bonus) {
     if (!is_quiet_move(move)) {
       return;

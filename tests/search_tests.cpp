@@ -89,6 +89,10 @@ TEST(SearchPruning, MobilityBeforeEarlyCutoffsRespectsPinsAndStalemate) {
   using namespace chess;
   for (const char* fen : {
            "7k/5Q2/6K1/8/8/8/8/8 b - - 0 1",
+           "4r2k/8/8/8/8/8/4P3/4K3 w - - 0 1",
+           "4k3/4p3/8/8/8/8/8/K3R3 b - - 0 1",
+           "7k/8/8/8/8/2R5/8/1K6 w - - 0 1",
+           "7k/8/8/8/8/2B5/8/1K6 w - - 0 1",
            "knR5/8/1K6/8/8/8/8/8 b - - 0 1",
            "knR5/6p1/1K6/8/8/8/8/8 b - - 0 1",
            "knR5/8/1K6/8/6n1/8/8/8 b - - 0 1",
@@ -100,6 +104,27 @@ TEST(SearchPruning, MobilityBeforeEarlyCutoffsRespectsPinsAndStalemate) {
     const bool expected = has_legal_moves(board, stm);
     EXPECT_EQ(search_detail::has_move_outside_check(board, stm), expected);
     EXPECT_EQ(board_to_fen(board), before);
+  }
+}
+
+TEST(SearchPruning, MobilityMatchesGeneratedMovesOutsideCheck) {
+  using namespace chess;
+  std::uint32_t seed = 93751;
+  for (int game = 0; game < 48; ++game) {
+    auto board = initial_board(kStartFEN);
+    for (int ply = 0; ply < 180; ++ply) {
+      const auto stm = board.side_to_move;
+      uint16_t count = 0;
+      const auto moves = generate_legal_moves(board, stm, count);
+      if (!is_check(board, stm)) {
+        ASSERT_EQ(search_detail::has_move_outside_check(board, stm), count != 0)
+            << board_to_fen(board);
+      }
+      if (!count) break;
+      seed = 1664525u * seed + 1013904223u;
+      auto move = decode_move(moves[seed % count]);
+      (void)make_move(board, move);
+    }
   }
 }
 
@@ -987,6 +1012,9 @@ TEST(SearchWorkers, SerialCoordinatorResetsAfterNodeLimitAndBoardChange) {
   auto next = initial_board("kr6/8/8/8/8/8/8/7K b - - 0 1");
   params.limits = {};
   params.depth = 4;
+  // Move ordering history is meant to carry between searches. Clear it so the
+  // node count is comparable with a fresh search.
+  workers.clear_correction_history();
   const auto reused = workers.run(next, next.side_to_move, params, evaluate,
                                   nullptr, nullptr, 0, 0);
   const auto fresh = search_position(

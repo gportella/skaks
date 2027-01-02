@@ -9,26 +9,51 @@
 
 namespace chess::search_detail {
 
-// Outside check a pawn off the king's rays cannot be pinned. One free
-// push proves mobility without generating all quiet moves at every leaf.
+// A file pin cannot prevent a forward push: the pawn stays on the ray.
+struct MobilityMasks {
+  Bitboard off_ray;
+  Bitboard push_safe;
+};
+inline constexpr auto mobility_masks = [] {
+  std::array<MobilityMasks, 64> masks{};
+  for (std::size_t sq = 0; sq < masks.size(); ++sq) {
+    const auto off = ~queen_rays(sq);
+    masks[sq] = {off, off | ROOK_RAYS[sq].north | ROOK_RAYS[sq].south};
+  }
+  return masks;
+}();
+
+// Prove one legal move cheaply; absence of a witness is not stalemate.
 inline bool has_move_outside_check(Board& board, SideToMove stm) {
   const bool white = stm == SideToMove::White;
   const auto king = board.king_positions[white ? 0 : 1];
-  const auto pawn = white ? Piece::wP : Piece::bP;
-  const auto mobile = board.pieces_bb[static_cast<std::size_t>(pawn)] &
-                      ~queen_rays(static_cast<std::size_t>(king));
+  const auto pieces = [&](Piece w, Piece b) {
+    return board.pieces_bb[static_cast<std::size_t>(white ? w : b)];
+  };
+  const auto& masks = mobility_masks[to_index(king)];
+  const auto mobile = pieces(Piece::wP, Piece::bP) & masks.push_safe;
   const auto pushes = white ? mobile << 8 : mobile >> 8;
   const auto occupied = board.occupancy[static_cast<std::size_t>(PieceColor::Both)];
   if (pushes & ~occupied) {
     return true;
   }
-  const auto knight = white ? Piece::wN : Piece::bN;
-  auto knights = board.pieces_bb[static_cast<std::size_t>(knight)] &
-                 ~queen_rays(to_index(king));
+  auto knights = pieces(Piece::wN, Piece::bN) & masks.off_ray;
   while (knights) {
     if (KNIGHT_ATTACKS[to_index(poplsb(knights))] & ~board.occupancy[to_index(stm)]) {
       return true;
     }
+  }
+  const auto targets = ~board.occupancy[to_index(stm)];
+  const auto queens = pieces(Piece::wQ, Piece::bQ);
+  auto rooks = (queens | pieces(Piece::wR, Piece::bR)) & masks.off_ray;
+  while (rooks) {
+    if (rook_attacks_from(static_cast<uint8_t>(poplsb(rooks)), occupied) & targets)
+      return true;
+  }
+  auto bishops = (queens | pieces(Piece::wB, Piece::bB)) & masks.off_ray;
+  while (bishops) {
+    if (bishop_attacks_from(static_cast<uint8_t>(poplsb(bishops)), occupied) & targets)
+      return true;
   }
   return has_legal_moves(board, stm);
 }

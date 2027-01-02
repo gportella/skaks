@@ -37,7 +37,7 @@ Look for `bestmove` after the search. Send `quit` to exit. Use `--help` for CLI 
 | `Threads` | Search threads, including the coordinator. Use one thread for repeatable comparisons. Fixed-node searches always use one thread. |
 | `Hash` | Transposition table size in MiB. |
 | `Ponder` | Search during the opponent’s turn when the GUI sends `go ponder`. The turn clock starts on `ponderhit`. |
-| `Fast Root Search` | Experimental, off by default. Reduce late quiet root moves and spend less time on forced replies in clocked games. See [Nova measurements](experiments/nova/README.md). |
+| `Fast Root Search` | Experimental, off by default. Spend less time on forced replies in clocked games. See [Nova measurements](experiments/nova/README.md). |
 | `SyzygyPath` | Directory containing local endgame tablebases. On startup, Skaks uses `SKAKS_SYZYGY_PATH` or automatically discovers the pair of directories `~/.local/share/skaks/Syzygy345WDL` and `~/.local/share/skaks/Syzygy345DTZ`. |
 | `--no-polyglot` | Disable opening book moves when benchmarking search. Use `--polyglot-book PATH` to select a book. |
 
@@ -126,14 +126,14 @@ The C++ tests cover move generation, board restoration, evaluation, search, cloc
 
 ### Root search experiments
 
-These switches default to off. Ordering experiments apply to single-PV root searches without exclusions. From depth three, they keep the hash move first and can prioritize checks and promotions before ranking quiet moves by earlier search effort.
+Apart from `SKAKS_ROOT_LMR`, these switches default to off. Ordering experiments apply to single-PV root searches without exclusions. From depth three, they keep the hash move first and can prioritize checks and promotions before ranking quiet moves by earlier search effort.
 
 | Switch | Experiment |
 | --- | --- |
 | `SKAKS_ROOT_ORDER=1` | Search quiet moves that consumed more nodes in the previous iteration earlier. |
 | `SKAKS_PRIORITIZE_CHECKS=1` | With root ordering enabled, prioritize checks and promotions. |
 | `SKAKS_PROTECT_FORCING_CAPTURES=1` | Spare checking captures and capture promotions from main-search SEE pruning. Quiescence keeps its own filters. |
-| `SKAKS_ROOT_LMR=1` | Reduce late quiet root challengers by one or two plies and repeat at full depth if they raise alpha. |
+| `SKAKS_ROOT_LMR=1` | On by default; set to `0` to disable. Reduce late quiet root challengers and repeat at full depth if they raise alpha. |
 | `SKAKS_CUTOFF_HISTORY=1` | Reward quiet cutoffs and penalize earlier failed quiet moves. |
 
 The script’s `base` variant disables these switches. Choose `order`, `lmr` or `both` for quiet ordering and root reductions. Use `checks` for ordering with checks, `tactical` to add capture protection, or `forcing` to add root reductions. Compare `forcing` with `forcing-history` to isolate cutoff history. Compare `forcing-history` with `pv` to raise the interior PV reduction offset from 1.0 to 1.5.

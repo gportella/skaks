@@ -151,10 +151,10 @@ TEST(MoveOrderingHistory, CutoffRewardsWinnerAndPenalizesSearchedQuiets) {
   const std::array failures{encode_move(failed.from, failed.to, failed.moving_pc,
                                       failed.captured_pc, failed.promo_pc, failed.flags)};
   tables.record_cutoff(&parent, winner, 4, failures);
-  EXPECT_EQ(tables.history_score(winner), 16);
-  EXPECT_EQ(tables.history_score(failed), -16);
-  EXPECT_EQ(tables.continuation_score(parent, winner), 16);
-  EXPECT_EQ(tables.continuation_score(parent, failed), -16);
+  EXPECT_EQ(tables.history_score(winner), 600);
+  EXPECT_EQ(tables.history_score(failed), -600);
+  EXPECT_EQ(tables.continuation_score(parent, winner), 600);
+  EXPECT_EQ(tables.continuation_score(parent, failed), -600);
   EXPECT_EQ(tables.counter_move(parent), encode_move(
       winner.from, winner.to, winner.moving_pc, winner.captured_pc,
       winner.promo_pc, winner.flags));
@@ -163,13 +163,13 @@ TEST(MoveOrderingHistory, CutoffRewardsWinnerAndPenalizesSearchedQuiets) {
   }
   EXPECT_LE(tables.history_score(winner), 16384);
   EXPECT_GE(tables.history_score(failed), -16384);
-  EXPECT_EQ(tables.continuation_score(parent, winner), 16);
+  EXPECT_EQ(tables.continuation_score(parent, winner), 600);
   tables.reset();
   auto capture = winner;
   capture.captured_pc = OccupancyType::wP;
   tables.record_cutoff(&parent, capture, 4, failures);
   EXPECT_EQ(tables.history_score(winner), 0);
-  EXPECT_EQ(tables.history_score(failed), -16);
+  EXPECT_EQ(tables.history_score(failed), -600);
   EXPECT_EQ(tables.counter_move(parent), 0u);
 }
 
@@ -183,10 +183,10 @@ TEST(MoveOrderingHistory, NewRootAgesBothSignsButKeepsCounterUntilReset) {
                                       failed.captured_pc, failed.promo_pc, failed.flags)};
   tables.record_cutoff(&parent, winner, 5, failures);
   tables.age();
-  EXPECT_EQ(tables.history_score(winner), 12);
-  EXPECT_EQ(tables.history_score(failed), -12);
-  EXPECT_EQ(tables.continuation_score(parent, winner), 12);
-  EXPECT_EQ(tables.continuation_score(parent, failed), -12);
+  EXPECT_EQ(tables.history_score(winner), 375);
+  EXPECT_EQ(tables.history_score(failed), -375);
+  EXPECT_EQ(tables.continuation_score(parent, winner), 375);
+  EXPECT_EQ(tables.continuation_score(parent, failed), -375);
   EXPECT_NE(tables.counter_move(parent), 0u);
   tables.reset();
   EXPECT_EQ(tables.counter_move(parent), 0u);

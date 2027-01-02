@@ -71,9 +71,19 @@ inline int reduction(int depth, int number, int history, bool pv, bool improving
     return logs[static_cast<std::size_t>(std::min(n, 64))];
   };
   const double factor = log_value(depth) * log_value(number);
-  const double amount = 0.8 + factor / 2.25 - (pv ? 0.8 : 0.0) -
-                        (improving ? 0.35 : 0.0) - history / 5000.0;
+  const double amount = 0.8 + factor / 1.8 - (pv ? 0.8 : 0.0) -
+                        (improving ? 0.35 : 0.0) - history / 8192.0;
   return std::clamp(static_cast<int>(std::round(amount)), 0, depth - 1);
+}
+
+// Cutoff reward and penalty for quiet moves. History tables saturate at 16384.
+inline constexpr int history_bonus(int depth) {
+  return std::min(1600, 150 * depth);
+}
+
+// A quiet move with more history than this is never pruned.
+inline constexpr int quiet_history_exemption(int depth) {
+  return 100 * depth * depth;
 }
 
 inline constexpr int move_pruning_depth = 6;

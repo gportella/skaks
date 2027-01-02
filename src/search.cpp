@@ -636,7 +636,7 @@ class Nova {
     const auto& [depth, alpha, eval, tried, history, improving] = context;
     if (depth > policy::move_pruning_depth) return false;
     if (is_quiet_move(move)) {
-      if (history > depth * depth) return false;
+      if (history > policy::quiet_history_exemption(depth)) return false;
       const bool late = tried >= policy::quiet_limit(depth, improving);
       if (!late && !policy::quiet_futility(depth, tried, history, improving, eval, alpha))
         return false;
@@ -1054,7 +1054,7 @@ SearchResult search_position(Board& board, SideToMove stm,
   const bool multi_pv = params.pv_count > 1;
   if (!multi_pv && root_moves.fixed == 0) {
     scratch.root_lmr =
-        experiment_enabled("SKAKS_ROOT_LMR", params.fast_root_search);
+        experiment_enabled("SKAKS_ROOT_LMR", true);
   }
   std::uint64_t nodes = 0;
   Nova nova(board, scratch, evaluator, nodes, start_ply);
